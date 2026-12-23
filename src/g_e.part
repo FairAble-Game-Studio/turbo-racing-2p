@@ -1,0 +1,191 @@
+
+// ---------------- menus ----------------
+function updateBadges() {
+  for (const d of [1, 2]) { const p = localByDev(d); const bd = document.querySelector('.half' + d + ' .badge'); if (bd && p) bd.textContent = 'P' + p.slot; const tg = document.querySelector('.half' + d + ' .tag'); if (tg && p) tg.textContent = 'P' + p.slot + (p.slot === 2 ? ' 🟡' : ''); }
+}
+function renderMenu() {
+  updateBadges();
+  for (const d of [1, 2]) {
+    $('p' + d + 'Cars').innerHTML = CARS.map((c, i) => '<button class="pick' + (i === G.picks[d].car ? ' sel' : '') + '" data-d="' + d + '" data-car="' + i + '"><span class="ico">' + c.ico + '</span>' + c.th + '<br><small>' + c.en + '</small></button>').join('');
+    $('p' + d + 'Drivers').innerHTML = DRIVERS.map((c, i) => '<button class="pick' + (i === G.picks[d].driver ? ' sel' : '') + '" data-d="' + d + '" data-drv="' + i + '"><span class="ico">' + c.ico + '</span>' + c.th + '<br><small>' + c.en + '</small></button>').join('');
+  }
+  const modes = [
+    ['ai', '🏁', '2 คน + AI 4 คัน', '6 racers'],
+    ['duel', '⚔️', 'ดวล 1 ต่อ 1', '2P 1v1'],
+    ['cup', '🏆', 'ทัวร์นาเมนต์ 3 สนาม', '2P Cup'],
+  ];
+  $('modePicks').innerHTML = modes.map((m) => '<button class="pick' + (G.mode === m[0] ? ' sel' : '') + '" data-mode="' + m[0] + '"><span class="ico">' + m[1] + '</span>' + m[2] + '<br><small>' + m[3] + '</small></button>').join('');
+  $('trackPicks').innerHTML = TRACKS.map((t, i) => '<button class="pick' + (i === G.selTrack ? ' sel' : '') + '" data-track="' + i + '">' + t.th + '<br><small>' + t.en + '</small></button>').join('');
+  document.querySelectorAll('#playTabs .tab').forEach((b) => b.classList.toggle('sel', b.dataset.play === G.play));
+  $('onlineBox').classList.toggle('show', G.play === 'online');
+  $('modePicks').style.display = G.play === 'online' ? 'none' : '';
+  $('modePicks').previousElementSibling.style.display = G.play === 'online' ? 'none' : '';
+  $('dev1').classList.toggle('on', G.devCount === 1); $('dev2').classList.toggle('on', G.devCount === 2);
+  // online 1P: hide P2 card
+  document.querySelector('.pcard.p2').style.display = (G.play === 'online' && G.devCount === 1) ? 'none' : '';
+  document.querySelector('.players').style.gridTemplateColumns = (G.play === 'online' && G.devCount === 1) ? '1fr' : '';
+  $('btnStart').style.display = G.play === 'online' ? 'none' : '';
+  applyLayoutClasses();
+}
+function refreshPreviewCars() {
+  if (G.state !== 'menu') { sendUpdate(); return; }
+  setupLocalHumans();
+  buildAI(isOnline() ? 4 : aiCountForLocalMode());
+  resetRace(); G.state = 'menu';
+}
+function onPick(e) {
+  const b = e.target.closest('button'); if (!b) return;
+  audio();
+  const d = +b.dataset.d;
+  if (b.dataset.car != null) G.picks[d].car = +b.dataset.car;
+  if (b.dataset.drv != null) G.picks[d].driver = +b.dataset.drv;
+  refreshPreviewCars(); renderMenu();
+}
+for (const id of ['p1Cars', 'p1Drivers', 'p2Cars', 'p2Drivers']) $(id).addEventListener('click', onPick);
+$('modePicks').addEventListener('click', (e) => { const b = e.target.closest('button'); if (!b) return; audio(); G.mode = b.dataset.mode; refreshPreviewCars(); renderMenu(); });
+$('trackPicks').addEventListener('click', (e) => {
+  const b = e.target.closest('button'); if (!b) return; audio(); G.selTrack = +b.dataset.track;
+  if (G.state === 'menu') { buildTrack(G.selTrack); resetRace(); G.state = 'menu'; }
+  renderMenu();
+});
+document.querySelectorAll('#playTabs .tab').forEach((b) => b.addEventListener('click', () => {
+  audio(); const np = b.dataset.play; if (np === G.play) return;
+  G.play = np; refreshPreviewCars(); renderMenu();
+}));
+$('dev1').addEventListener('click', () => { audio(); G.devCount = 1; refreshPreviewCars(); renderMenu(); });
+$('dev2').addEventListener('click', () => { audio(); G.devCount = 2; refreshPreviewCars(); renderMenu(); });
+function toggleAuto() { audio(); G.autoGas = !G.autoGas; applyLayoutClasses(); }
+function toggleFlip() { audio(); G.flip2 = !G.flip2; applyLayoutClasses(); for (const p of locals) p.snapped = false; }
+$('optAuto').addEventListener('click', toggleAuto); $('optAuto2').addEventListener('click', toggleAuto);
+$('optFlip').addEventListener('click', toggleFlip); $('optFlip2').addEventListener('click', toggleFlip); $('flipBtn').addEventListener('click', toggleFlip);
+$('optSound2').addEventListener('click', () => { audio(); soundOn = !soundOn; $('optSound2').textContent = soundOn ? '🔊 เสียง' : '🔇 ปิดเสียง'; $('soundBtn').textContent = soundOn ? '🔊' : '🔇'; });
+
+$('btnStart').addEventListener('click', () => {
+  audio();
+  G.play = 'local';
+  setupLocalHumans();
+  if (G.mode === 'cup') { G.cupRace = 0; G.cupPts = {}; G.cupWins = { 1: 0, 2: 0 }; startRace(0); }
+  else startRace(G.selTrack);
+});
+$('btnCreate').addEventListener('click', createRoom);
+$('btnJoinOpen').addEventListener('click', openJoin);
+$('btnJoinGo').addEventListener('click', joinRoom);
+$('codeInput').addEventListener('keydown', (e) => { if (e.key === 'Enter') joinRoom(); });
+$('codeInput').addEventListener('input', (e) => { e.target.value = e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 4); });
+$('btnCopy').addEventListener('click', () => {
+  audio();
+  const code = NET.code || '';
+  const done = () => { $('btnCopy').textContent = '✅ คัดลอกแล้ว! Copied'; setTimeout(() => { $('btnCopy').textContent = '📋 คัดลอกรหัส / Copy Code'; }, 1500); };
+  try { if (navigator.clipboard && navigator.clipboard.writeText) { navigator.clipboard.writeText(code).then(done, () => fallbackCopy(code, done)); } else fallbackCopy(code, done); } catch (e) { fallbackCopy(code, done); }
+});
+function fallbackCopy(code, done) { try { const ta = document.createElement('textarea'); ta.value = code; document.body.appendChild(ta); ta.select(); document.execCommand('copy'); ta.remove(); done(); } catch (e) {} }
+$('btnLobbyStart').addEventListener('click', hostStart);
+$('btnLobbyLeave').addEventListener('click', () => { audio(); leaveRoom(); G.state = 'menu'; $('lobby').classList.remove('show'); goMenu(); });
+
+function restartRace() {
+  stopConfetti();
+  if (isOnline()) { if (NET.isHost) hostStart(); return; }
+  setupLocalHumans();
+  startRace(G.trackIdx);
+}
+$('btnAgain').addEventListener('click', () => { audio(); restartRace(); });
+$('btnNext').addEventListener('click', () => {
+  audio(); stopConfetti();
+  if (isOnline()) { if (NET.isHost) { G.selTrack = (G.trackIdx + 1) % TRACKS.length; netSend({ t: 'lobby_back' }); backToLobby(); } return; }
+  setupLocalHumans();
+  if (G.mode === 'cup') { G.cupRace = Math.min(2, G.cupRace + 1); startRace(G.cupRace); }
+  else startRace((G.trackIdx + 1) % TRACKS.length);
+});
+$('btnMenu').addEventListener('click', () => { audio(); $('btnAgain').style.display = ''; goMenu(); });
+
+// pause
+$('pauseBtn').addEventListener('click', () => {
+  audio();
+  if (isOnline()) { // online can't freeze others: just open options without pausing
+    clearAllInput(); $('pause').classList.add('show'); document.body.classList.remove('racing'); return;
+  }
+  if (G.state === 'race' || G.state === 'count') { G.paused = true; clearAllInput(); $('pause').classList.add('show'); document.body.classList.remove('racing'); }
+});
+$('btnResume').addEventListener('click', () => { audio(); G.paused = false; $('pause').classList.remove('show'); if (G.state !== 'finish') document.body.classList.add('racing'); });
+$('btnPauseRestart').addEventListener('click', () => { audio(); G.paused = false; $('pause').classList.remove('show'); restartRace(); });
+$('btnPauseMenu').addEventListener('click', () => { audio(); G.paused = false; $('pause').classList.remove('show'); goMenu(); });
+window.addEventListener('beforeunload', () => { if (NET.code) netSend({ t: 'leave' }); });
+
+// ---------------- countdown ----------------
+function updateCountdown(dt) {
+  G.countT += dt;
+  const n = 3 - Math.floor(G.countT);
+  const el = $('count');
+  if (n !== G.countN) {
+    G.countN = n;
+    el.style.display = 'block'; el.classList.remove('pop'); void el.offsetWidth; el.classList.add('pop');
+    if (n > 0) { el.textContent = String(n); sfx.beep(); }
+    else { el.textContent = 'GO! 🏁'; sfx.go(); G.state = 'race'; clearAllInput(); setTimeout(() => { el.style.display = 'none'; }, 800); }
+  }
+}
+
+// ---------------- main loop ----------------
+setupLocalHumans();
+buildTrack(0);
+buildAI(4);
+resetRace();
+G.state = 'menu';
+renderMenu();
+let last = performance.now();
+let hudT = 0, netT = 0, endCheckT = 0;
+function animate(now) {
+  requestAnimationFrame(animate);
+  let dt = Math.min(0.05, (now - last) / 1000); last = now;
+  if (G.paused) dt = 0;
+  if (G.state === 'count') updateCountdown(dt);
+  if (G.state === 'race') G.raceTime += dt;
+  if (G.state !== 'menu' && G.state !== 'lobby') {
+    for (const p of locals) updateHuman(p, dt);
+    updateRemotes(dt);
+    updateAI(dt);
+    separateHumans();
+    if (isOnline() && NET.isHost && G.state === 'race') { endCheckT += dt; if (endCheckT > 0.5) { endCheckT = 0; checkRaceEnd(); } }
+  } else {
+    for (const p of humans) syncHumanMesh(p);
+    for (const a of aiCars) placeAI(a);
+  }
+  const t = now / 1000;
+  if (T) {
+    for (const c of T.coins) if (!c.taken) { c.mesh.rotation.z = t * 2.5; c.mesh.position.y = 1.1 + Math.sin(t * 3 + c.s) * 0.15; }
+    for (const a of T.anim) { if (a.type === 'bob') a.o.position.y = Math.sin(t * 1.5 + a.ph) * 0.3; else if (a.type === 'float') a.o.position.y += Math.sin(t + a.ph) * 0.003; else if (a.type === 'lava') a.o.material.color.setHSL(0.06, 1, 0.5 + Math.sin(t * 2 + a.ph) * 0.08); }
+    for (const st of T.stations) if (st.padMat) st.padMat.emissiveIntensity = 0.2 + Math.sin(t * 4) * 0.15;
+  }
+  hudT += dt; if (hudT > 0.08) { hudT = 0; if (G.state !== 'menu' && G.state !== 'lobby') updateHud(); }
+  if (isOnline() && (G.state === 'race' || G.state === 'count' || G.state === 'finish')) { netT += dt; if (netT >= 1 / 18) { netT = 0; sendCarStates(); } }
+  const lead = locals[0];
+  updateEngine(lead ? lead.speed : 0, G.state === 'race' && !G.paused);
+  drawConfetti(dt);
+  renderViews(dt);
+}
+requestAnimationFrame(animate);
+
+// ---------------- debug/test API ----------------
+window.__race = {
+  G, NET,
+  get humans() { return humans; }, get locals() { return locals; }, get ai() { return aiCars; }, get T() { return T; },
+  state: () => ({ state: G.state, play: G.play, mode: G.mode, paused: G.paused, track: T.def.id, localCount: localCount(), portrait: isPortrait(), flip2: G.flip2, autoGas: G.autoGas,
+    code: NET.code, isHost: NET.isHost, netStatus: NET.status, joined: NET.joined, roster: NET.roster.map((r) => ({ slot: r.slot, dev: r.dev, mine: r.clientId === NET.clientId, car: r.car, driver: r.driver })),
+    humans: humans.map((p) => ({ slot: p.slot, dev: p.dev, kind: p.kind, x: +p.x.toFixed(2), z: +p.z.toFixed(2), s: +p.s.toFixed(1), lat: +p.lat.toFixed(2), speed: +p.speed.toFixed(2), lap: p.lap, progress: +p.progress.toFixed(1),
+      fuel: +p.fuel.toFixed(1), nitro: +p.nitro.toFixed(1), finished: p.finished, order: p.finishOrder, car: p.carIdx, driver: p.driverIdx, rank: rankOf(p), inGas: p.inGas,
+      input: { left: heldP(p, 'left'), right: heldP(p, 'right'), brake: heldP(p, 'brake'), nitro: heldP(p, 'nitro'), gas: heldP(p, 'gas') }, steer: +p.steer.toFixed(2) })),
+    aiN: aiCars.length, total: totalRacers(), ptrs: ptrButtons.size,
+    hud: [1, 2].map((d) => ({ pos: $('p' + d + 'pos').textContent, lap: $('p' + d + 'lap').textContent, fuel: $('p' + d + 'fuel').textContent })),
+    views: viewRects() }),
+  start: (i) => { G.play = 'local'; setupLocalHumans(); startRace(i || 0); },
+  skipCountdown: () => { if (G.state === 'count') G.countT = 3.0; },
+  teleport(dev, s, lat, speed) { const p = localByDev(dev); if (!p) return; const f = frameAt(s); lat = lat || 0; p.x = f.p.x + f.n.x * lat; p.z = f.p.z + f.n.z * lat; p.h = Math.atan2(f.t.x, f.t.z); p.hint = -1; p.s = ((s % T.len) + T.len) % T.len; if (speed != null) p.speed = speed; syncHumanMesh(p); snapCam(p); },
+  setLaps: (dev, n) => { const p = localByDev(dev); if (p) { p.lap = n; p.passedHalf = true; } },
+  setFuel: (dev, v) => { const p = localByDev(dev); if (p) p.fuel = v; },
+  setNitro: (dev, v) => { const p = localByDev(dev); if (p) p.nitro = v; },
+  stations: () => T.stations.map((s) => ({ s: +s.s.toFixed(1), len: s.len, side: s.side, latMin: s.latMin, latMax: s.latMax })),
+  cams: () => locals.map((p) => ({ dev: p.dev, up: p.cam.up.y, aspect: +p.cam.aspect.toFixed(3), x: +p.cam.position.x.toFixed(1) })),
+  menu: () => goMenu(),
+};
+</script>
+</body>
+</html>

@@ -1,0 +1,299 @@
+
+// ======================= 2P / Online game logic =======================
+// ---------------- audio ----------------
+let AC = null, soundOn = true, engineOsc = null, engineGain = null, engineOsc2 = null;
+function audio() {
+  if (!AC) { try { AC = new (window.AudioContext || window.webkitAudioContext)(); } catch (e) { return; } startEngine(); }
+  if (AC.state === 'suspended') AC.resume().catch(() => {});
+}
+function tone(freq, dur, type, vol, slideTo, delay) {
+  if (!AC || !soundOn) return;
+  const t0 = AC.currentTime + (delay || 0);
+  const o = AC.createOscillator(), g = AC.createGain();
+  o.type = type || 'sine'; o.frequency.setValueAtTime(freq, t0);
+  if (slideTo) o.frequency.exponentialRampToValueAtTime(slideTo, t0 + dur);
+  g.gain.setValueAtTime(0.0001, t0); g.gain.exponentialRampToValueAtTime(vol || 0.2, t0 + 0.01); g.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
+  o.connect(g); g.connect(AC.destination); o.start(t0); o.stop(t0 + dur + 0.05);
+}
+function noise(dur, vol, f0, f1) {
+  if (!AC || !soundOn) return;
+  const t0 = AC.currentTime; const len = Math.floor(AC.sampleRate * dur);
+  const buf = AC.createBuffer(1, len, AC.sampleRate); const d = buf.getChannelData(0);
+  for (let i = 0; i < len; i++) d[i] = (Math.random() * 2 - 1) * (1 - i / len);
+  const src = AC.createBufferSource(); src.buffer = buf;
+  const flt = AC.createBiquadFilter(); flt.type = 'bandpass'; flt.frequency.setValueAtTime(f0, t0); flt.frequency.exponentialRampToValueAtTime(f1, t0 + dur);
+  const g = AC.createGain(); g.gain.value = vol;
+  src.connect(flt); flt.connect(g); g.connect(AC.destination); src.start(t0);
+}
+const sfx = {
+  beep: () => tone(660, 0.18, 'square', 0.15),
+  go: () => tone(990, 0.5, 'square', 0.18),
+  coin: () => { tone(1320, 0.1, 'sine', 0.2); tone(1760, 0.18, 'sine', 0.2, null, 0.08); },
+  boost: () => noise(0.6, 0.25, 400, 3000),
+  nitro: () => noise(0.9, 0.3, 300, 4000),
+  bump: () => tone(140, 0.15, 'sawtooth', 0.12, 80),
+  fuel: () => { [523, 659, 784, 1046].forEach((f, i) => tone(f, 0.18, 'triangle', 0.2, null, i * 0.1)); },
+  warn: () => { tone(880, 0.12, 'square', 0.15); tone(880, 0.12, 'square', 0.15, null, 0.18); },
+  reward: () => { tone(784, 0.12, 'triangle', 0.18); tone(1175, 0.2, 'triangle', 0.18, null, 0.1); },
+  lap: () => { tone(880, 0.12, 'triangle', 0.18); tone(1108, 0.2, 'triangle', 0.18, null, 0.1); },
+  finish: () => { [523, 659, 784, 1046, 784, 1046, 1318].forEach((f, i) => tone(f, 0.25, 'square', 0.14, null, i * 0.16)); },
+  empty: () => { tone(400, 0.5, 'sawtooth', 0.12, 120); },
+};
+function startEngine() {
+  if (!AC || engineOsc) return;
+  engineOsc = AC.createOscillator(); engineOsc.type = 'sawtooth'; engineOsc.frequency.value = 50;
+  engineOsc2 = AC.createOscillator(); engineOsc2.type = 'square'; engineOsc2.frequency.value = 25;
+  const flt = AC.createBiquadFilter(); flt.type = 'lowpass'; flt.frequency.value = 400;
+  engineGain = AC.createGain(); engineGain.gain.value = 0;
+  engineOsc.connect(flt); engineOsc2.connect(flt); flt.connect(engineGain); engineGain.connect(AC.destination);
+  engineOsc.start(); engineOsc2.start();
+}
+function updateEngine(speed, active) {
+  if (!engineGain) return;
+  engineGain.gain.setTargetAtTime(active && soundOn ? 0.035 : 0, AC.currentTime, 0.1);
+  const f = 45 + Math.abs(speed) * 2.2;
+  engineOsc.frequency.setTargetAtTime(f, AC.currentTime, 0.08);
+  engineOsc2.frequency.setTargetAtTime(f / 2, AC.currentTime, 0.08);
+}
+
+// ---------------- game state ----------------
+const G = {
+  state: 'menu', // menu | lobby | count | race | finish
+  play: 'local',          // local | online
+  devCount: 2,            // online: players on this device (1 or 2)
+  mode: 'ai',             // local: ai (2P+4AI) | duel (1v1) | cup
+  trackIdx: 0, selTrack: 0, cupRace: 0,
+  autoGas: true, flip2: false,
+  countT: 0, countN: 4, raceTime: 0, finishCounter: 0,
+  paused: false,
+  score: { 1: 0, 2: 0 },          // local P1 vs P2 race wins
+  cupPts: {}, cupWins: { 1: 0, 2: 0 },
+  raceId: 0, resultsSent: false, endTimer: 0, finishShown: false,
+  picks: { 1: { car: 0, driver: 0 }, 2: { car: 2, driver: 2 } },
+};
+const isOnline = () => G.play === 'online';
+
+// ---------------- layout ----------------
+let VW = window.innerWidth, VH = window.innerHeight;
+function localCount() { return G.play === 'local' ? 2 : G.devCount; }
+function isPortrait() { return VH >= VW; }
+function applyLayoutClasses() {
+  const b = document.body;
+  b.classList.toggle('portrait', isPortrait()); b.classList.toggle('landscape', !isPortrait());
+  b.classList.toggle('single', localCount() === 1);
+  b.classList.toggle('autogas', G.autoGas);
+  $('half2').classList.toggle('flip', G.flip2);
+  $('flipBtn').classList.toggle('on', G.flip2);
+  $('flipBtn').textContent = G.flip2 ? '🔄 P2 กลับด้าน ON' : '🔄 หมุนจอ P2';
+  for (const id of ['optAuto', 'optAuto2']) { $(id).classList.toggle('on', G.autoGas); $(id).innerHTML = G.autoGas ? '⚡ เร่งอัตโนมัติ: เปิด <small>AUTO-GAS ON</small>' : '🟢 เร่งเอง: กดปุ่ม GAS <small>MANUAL GAS</small>'; }
+  for (const id of ['optFlip', 'optFlip2']) { $(id).classList.toggle('on', G.flip2); $(id).textContent = G.flip2 ? '🔄 หมุนจอ P2: เปิด (นั่งตรงข้าม)' : '🔄 หมุนจอ P2: ปิด'; }
+}
+// viewports in CSS pixels, origin bottom-left (WebGL)
+function viewRects() {
+  const n = localCount();
+  if (G.state === 'menu' || G.state === 'lobby') return [{ x: 0, y: 0, w: VW, h: VH, p: 0 }];
+  if (n === 1) return [{ x: 0, y: 0, w: VW, h: VH, p: locals[0] ? locals[0].slot : 1 }];
+  const hw = Math.floor(VW / 2), hh = Math.floor(VH / 2);
+  if (isPortrait()) return [{ x: 0, y: 0, w: VW, h: hh, p: 1 }, { x: 0, y: hh, w: VW, h: VH - hh, p: 2 }];
+  return [{ x: 0, y: 0, w: hw, h: VH, p: 1 }, { x: hw, y: 0, w: VW - hw, h: VH, p: 2 }];
+}
+
+// ---------------- racers ----------------
+// humans: { kind:'local'|'remote', slot, dev, x,z,h, speed, ... }
+let humans = [];     // all human racers (local + remote)
+let locals = [];     // local humans on this device
+let aiCars = [];
+const SLOT_COLORS = ['#e03131', '#f59f00', '#1971c2', '#2f9e44', '#9c36b5', '#e64980'];
+function newHuman(kind, slot, dev) {
+  return { kind, slot, dev: dev || 0, name: 'P' + slot, x: 0, z: 0, h: 0, speed: 0, lat: 0, s: 0, hint: -1, lap: 0, passedHalf: false, progress: 0,
+    boostT: 0, nitroT: 0, steer: 0, stuckT: 0, finished: false, finishTime: 0, finishOrder: 0, place: 0, dnf: false,
+    zoneIdx: -1, zoneViolated: false, overT: 0, overCool: 0, limiterT: 0, inGas: false, rank: slot,
+    fuel: 100, nitro: 30, coins: 0, fuelWarned: false, fuelOut: false, carIdx: 0, driverIdx: 0, car: null, label: null,
+    input: { gas: false, brake: false, left: false, right: false, nitro: false }, keys: {},
+    cam: new THREE.PerspectiveCamera(62, 1, 0.1, 900), camPos: new THREE.Vector3(), camLook: new THREE.Vector3(), snapped: false,
+    // remote interp
+    tx: 0, tz: 0, th: 0, ts: 0, tlat: 0, tspeed: 0, tprog: 0, lastSeen: 0, remoteNitro: false, owner: null, gone: false };
+}
+function labelSprite(text, bg, fg) {
+  const tex = textTexture([{ text, size: 78, color: fg || '#ffffff' }], { w: 256, h: 128, bg });
+  const sp = new THREE.Sprite(new THREE.SpriteMaterial({ map: tex, depthTest: false, transparent: true }));
+  sp.scale.set(3.6, 1.8, 1); sp.renderOrder = 10;
+  return sp;
+}
+function disposeCar(c) { if (!c) return; scene.remove(c.group); }
+function buildHumanCar(p) {
+  if (p.car) { scene.remove(p.car.group); }
+  p.car = makeCar(CARS[p.carIdx], DRIVERS[p.driverIdx].kind);
+  scene.add(p.car.group);
+  if (p.label) { scene.remove(p.label); }
+  const bg = SLOT_COLORS[(p.slot - 1) % 6];
+  p.label = labelSprite('▼ P' + p.slot, bg, p.slot === 2 ? '#5c3d00' : '#ffffff');
+  scene.add(p.label);
+  syncHumanMesh(p);
+}
+function syncHumanMesh(p) {
+  if (!p.car) return;
+  p.car.group.position.set(p.x, 0, p.z);
+  p.car.group.rotation.y = p.h;
+  p.car.group.rotation.z = -p.steer * 0.06 * clamp(p.speed / 20, 0, 1);
+  p.label.position.set(p.x, 4.3 + Math.sin(performance.now() / 300 + p.slot) * 0.15, p.z);
+}
+function humanName(p) {
+  const d = DRIVERS[p.driverIdx];
+  return d.ico + ' ' + p.name + ' ' + d.th;
+}
+
+// local device slot mapping: in local split, dev slot 1 = P1, 2 = P2. Online slots come from host.
+function setupLocalHumans(slotA, slotB) {
+  for (const p of humans) { if (p.car) scene.remove(p.car.group); if (p.label) scene.remove(p.label); }
+  humans = []; locals = [];
+  const n = localCount();
+  const a = newHuman('local', slotA || 1, 1); a.carIdx = G.picks[1].car; a.driverIdx = G.picks[1].driver; a.dev = 1;
+  humans.push(a); locals.push(a);
+  if (n === 2) { const b = newHuman('local', slotB || 2, 2); b.carIdx = G.picks[2].car; b.driverIdx = G.picks[2].driver; b.dev = 2; humans.push(b); locals.push(b); }
+  for (const p of humans) buildHumanCar(p);
+}
+function localByDev(d) { return locals.find((p) => p.dev === d) || null; }
+
+// ---------------- input (per player, per pointer, bulletproof) ----------------
+const holdButtons = [];
+function bindHold(el, p, k) {
+  const st = { el, p, k, ids: new Set(), active: false };
+  holdButtons.push(st);
+  el.addEventListener('pointerdown', (e) => {
+    e.preventDefault(); audio();
+    st.ids.add(e.pointerId);
+    ptrButtons.set(e.pointerId, st);
+    try { el.setPointerCapture(e.pointerId); } catch (x) {}
+    if (!st.active) { st.active = true; el.classList.add('pressed'); pressKey(st, true); }
+  });
+  const end = (e) => releasePointer(e.pointerId);
+  el.addEventListener('pointerup', end); el.addEventListener('pointercancel', end);
+  el.addEventListener('contextmenu', (e) => e.preventDefault());
+}
+const ptrButtons = new Map(); // pointerId -> button state
+function pressKey(st, down) {
+  const pl = localByDev(st.p); if (!pl) return;
+  pl.input[st.k] = down;
+  if (down && st.k === 'nitro') useNitro(pl);
+}
+function refreshButton(st) {
+  const on = st.ids.size > 0;
+  if (on !== st.active) { st.active = on; st.el.classList.toggle('pressed', on); pressKey(st, on); }
+}
+function releasePointer(id) {
+  const st = ptrButtons.get(id); if (!st) return;
+  ptrButtons.delete(id); st.ids.delete(id); refreshButton(st);
+}
+function clearAllInput() {
+  ptrButtons.clear();
+  for (const st of holdButtons) { st.ids.clear(); if (st.active) { st.active = false; st.el.classList.remove('pressed'); } }
+  for (const p of locals) { for (const k in p.input) p.input[k] = false; for (const k in p.keys) p.keys[k] = false; }
+}
+window.addEventListener('pointerup', (e) => releasePointer(e.pointerId), true);
+window.addEventListener('pointercancel', (e) => releasePointer(e.pointerId), true);
+const lastTouchEnd = (e) => { if (!e.touches || e.touches.length === 0) { if (ptrButtons.size) clearAllInput(); else { for (const p of locals) for (const k in p.input) p.input[k] = false; } } };
+window.addEventListener('touchend', lastTouchEnd, { capture: true, passive: true });
+window.addEventListener('touchcancel', lastTouchEnd, { capture: true, passive: true });
+window.addEventListener('blur', () => clearAllInput());
+document.addEventListener('visibilitychange', () => { if (document.hidden) clearAllInput(); });
+window.addEventListener('pagehide', () => clearAllInput());
+document.addEventListener('gesturestart', (e) => e.preventDefault());
+document.addEventListener('dblclick', (e) => e.preventDefault());
+document.querySelectorAll('.tbtn').forEach((el) => bindHold(el, +el.dataset.p, el.dataset.k));
+
+const KEYMAP = {
+  KeyA: [1, 'left'], KeyD: [1, 'right'], KeyW: [1, 'gas'], KeyS: [1, 'brake'], ShiftLeft: [1, 'nitro'], Space: [1, 'nitro'],
+  ArrowLeft: [2, 'left'], ArrowRight: [2, 'right'], ArrowUp: [2, 'gas'], ArrowDown: [2, 'brake'], Enter: [2, 'nitro'], Slash: [2, 'nitro'], NumpadEnter: [2, 'nitro'],
+};
+function keyTarget(dev) { if (localCount() === 1) return locals[0]; return localByDev(dev); }
+window.addEventListener('keydown', (e) => {
+  audio();
+  const m = KEYMAP[e.code]; if (!m) return;
+  if (e.target && e.target.tagName === 'INPUT') return;
+  e.preventDefault();
+  const pl = keyTarget(m[0]); if (!pl) return;
+  if (!pl.keys[m[1]] && m[1] === 'nitro') useNitro(pl);
+  pl.keys[m[1]] = true;
+});
+window.addEventListener('keyup', (e) => {
+  const m = KEYMAP[e.code]; if (!m) return;
+  for (const p of locals) p.keys[m[1]] = false;
+});
+const heldP = (p, k) => p.input[k] || !!p.keys[k];
+$('soundBtn').addEventListener('click', () => { audio(); soundOn = !soundOn; $('soundBtn').textContent = soundOn ? '🔊' : '🔇'; });
+
+// ---------------- toasts (per player) ----------------
+const toastTimers = {};
+function devOf(p) { return p.kind === 'local' ? p.dev : 0; }
+function showToastP(p, th, en, cls, ms) {
+  const d = devOf(p); if (!d) return;
+  const t = $('p' + d + 'toast'); if (!t) return;
+  t.innerHTML = th + (en ? '<span class="en">' + en + '</span>' : '');
+  t.className = 'ptoast show ' + (cls || '');
+  clearTimeout(toastTimers[d]); toastTimers[d] = setTimeout(() => { t.className = 'ptoast'; }, ms || 1600);
+}
+function hideToasts() { for (const d of [1, 2]) { clearTimeout(toastTimers[d]); $('p' + d + 'toast').className = 'ptoast'; $('p' + d + 'fin').className = 'pfin'; } }
+function flash() { const f = $('flash'); f.classList.add('on'); setTimeout(() => f.classList.remove('on'), 120); }
+
+// ---------------- nitro ----------------
+function useNitro(p) {
+  if (G.state !== 'race' || G.paused || p.finished) return;
+  if (p.fuel <= 0) return;
+  if (p.nitroT > 0) return;
+  if (p.nitro >= 25) {
+    p.nitro -= 25; p.nitroT = 1.8; sfx.nitro();
+    const z = zoneAt(p.s);
+    if (z.limit === 'free') { p.coins += 2; showToastP(p, '⚡ ไนโตรในโซนไม่จำกัด! +2 ⭐', 'Nitro in FREE zone!', 'good'); }
+    else showToastP(p, '🔥 ไนโตร!', 'NITRO BOOST!', '');
+  } else showToastP(p, '🔥 ไนโตรยังไม่พอ เก็บดาว ⭐', 'Nitro not ready: collect stars', '', 900);
+}
+
+// ---------------- AI ----------------
+const AI_POOL = [
+  { shape: 1, color: 0x1c7ed6, accent: 0xfff04d, driver: 'robot', ico: '⚡', th: 'สายฟ้าฟ้า Blue Lightning' },
+  { shape: 3, color: 0x2f9e44, accent: 0xff922b, driver: 'astro', ico: '🐉', th: 'มังกรเขียว Green Dragon' },
+  { shape: 0, color: 0xe03131, accent: 0xffe066, driver: 'fox', ico: '🏎️', th: 'ซูเปอร์คาร์แดง Red Turbo' },
+  { shape: 2, color: 0xfcc419, accent: 0x212529, driver: 'dino', ico: '🚙', th: 'มอนสเตอร์เหลือง Yellow Monster' },
+  { shape: 1, color: 0x9c36b5, accent: 0xffdeeb, driver: 'fox', ico: '💜', th: 'จรวดม่วง Purple Rocket' },
+  { shape: 2, color: 0xf76707, accent: 0xfff3bf, driver: 'robot', ico: '🧡', th: 'จอมพลังส้ม Orange Crusher' },
+  { shape: 3, color: 0x0ca678, accent: 0xc5f6fa, driver: 'dino', ico: '🐢', th: 'เทอร์โบมิ้นท์ Mint Turbo' },
+  { shape: 0, color: 0xf06595, accent: 0xffffff, driver: 'astro', ico: '🌸', th: 'ชมพูสายลม Pink Breeze' },
+];
+const AI_PERSONAS = [
+  { tier: 'pro', pace: 28.2, lane: -2.6, eager: 1.0, corner: 1.0, look: 28, nitroSkill: 1.0 },
+  { tier: 'pro', pace: 27.4, lane: 2.6, eager: 0.9, corner: 0.97, look: 26, nitroSkill: 0.9 },
+  { tier: 'mid', pace: 25.0, lane: -4.4, eager: 0.7, corner: 0.92, look: 22, nitroSkill: 0.7 },
+  { tier: 'mid', pace: 24.2, lane: 4.4, eager: 0.6, corner: 0.9, look: 20, nitroSkill: 0.6 },
+  { tier: 'rookie', pace: 21.6, lane: 0.8, eager: 0.4, corner: 0.84, look: 17, nitroSkill: 0.35 },
+];
+const AI_LANE_MAX = 6.1;
+function personasFor(n) {
+  if (n <= 0) return [];
+  if (n === 1) return [AI_PERSONAS[2]];
+  if (n === 2) return [AI_PERSONAS[0], AI_PERSONAS[4]];
+  if (n === 3) return [AI_PERSONAS[0], AI_PERSONAS[2], AI_PERSONAS[4]];
+  if (n === 4) return [AI_PERSONAS[0], AI_PERSONAS[1], AI_PERSONAS[3], AI_PERSONAS[4]];
+  return AI_PERSONAS.slice(0, n);
+}
+function buildAI(n) {
+  for (const a of aiCars) scene.remove(a.car.group);
+  aiCars = [];
+  const pers = personasFor(n);
+  const humanColors = humans.map((p) => CARS[p.carIdx].color);
+  const pool = AI_POOL.filter((d) => !humanColors.includes(d.color)).concat(AI_POOL.filter((d) => humanColors.includes(d.color)));
+  const picked = [];
+  for (const d of pool) { if (picked.length >= n) break; if (!picked.some((q) => q.color === d.color)) picked.push(d); }
+  for (const d of pool) { if (picked.length >= n) break; if (!picked.includes(d)) picked.push(d); }
+  picked.forEach((d, k) => {
+    const def = Object.assign({}, CARS[d.shape], { color: d.color, accent: d.accent });
+    const car = makeCar(def, d.driver);
+    scene.add(car.group);
+    aiCars.push({ car, def: d, u: 0, lat: 0, targetLat: 0, speed: 0, lap: 0, finished: false, finishTime: 0, finishOrder: 0, persona: pers[k], latVel: 0, passSide: 0, passLane: 0, passT: 0, laneT: 0, laneGoal: null, fuel: 100, nitroT: 0, nitroCool: 1.5 + k * 0.7, boostT: 0, pit: null, padCool: 0 });
+  });
+}
+function aiCountForLocalMode() {
+  if (G.mode === 'duel') return 0;
+  return 4;
+}
+function totalRacers() { return humans.length + aiCars.length; }

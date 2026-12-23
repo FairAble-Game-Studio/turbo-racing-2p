@@ -1,0 +1,344 @@
+
+// ---------------- online rooms (Supabase Realtime over native WebSocket) ----------------
+const NET = {
+  ws: null, code: null, isHost: false, joined: false, clientId: 'c' + Math.random().toString(36).slice(2, 10),
+  ref: 0, joinRef: null, hb: null, roster: [], status: 'off', retry: 0, wantOpen: false, pendingJoin: false,
+  lobbyTimer: null, helloTimer: null, stateAcc: 0, rosterSlots: {}, lastRosterAt: 0, raceNo: 0,
+};
+const CODE_CHARS = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+function genCode() { let s = ''; for (let i = 0; i < 4; i++) s += CODE_CHARS[Math.floor(Math.random() * CODE_CHARS.length)]; return s; }
+function topic() { return 'realtime:turbo2p-' + NET.code; }
+function netStatus(s) { NET.status = s; const d = $('netDot'); d.className = 'netDot' + (s === 'ok' ? ' ok' : (s === 'bad' ? ' bad' : '')); }
+function netConnect(cb) {
+  NET.wantOpen = true;
+  try { if (NET.ws) { NET.ws.onclose = null; NET.ws.close(); } } catch (e) {}
+  netStatus('connecting');
+  let ws;
+  try { ws = new WebSocket('wss://' + SB_HOST + '/realtime/v1/websocket?apikey=' + SB_KEY + '&vsn=1.0.0'); } catch (e) { netStatus('bad'); return; }
+  NET.ws = ws;
+  ws.onopen = () => {
+    NET.retry = 0;
+    clearInterval(NET.hb);
+    NET.hb = setInterval(() => { if (ws.readyState === 1) ws.send(JSON.stringify({ topic: 'phoenix', event: 'heartbeat', payload: {}, ref: String(++NET.ref) })); }, 25000);
+    netJoinChannel(cb);
+  };
+  ws.onmessage = (ev) => { let m; try { m = JSON.parse(ev.data); } catch (e) { return; } onNetRaw(m); };
+  ws.onclose = () => {
+    clearInterval(NET.hb); NET.joined = false;
+    if (!NET.wantOpen) return;
+    netStatus('bad');
+    NET.retry++;
+    if (NET.retry < 8) setTimeout(() => { if (NET.wantOpen) netConnect(null); }, Math.min(5000, 800 * NET.retry));
+  };
+  ws.onerror = () => {};
+}
+function netJoinChannel(cb) {
+  const ws = NET.ws; if (!ws || ws.readyState !== 1) return;
+  NET.joinRef = String(++NET.ref);
+  NET.onJoined = cb || null;
+  ws.send(JSON.stringify({ topic: topic(), event: 'phx_join', payload: { config: { broadcast: { self: false, ack: false }, presence: { key: NET.clientId } } }, ref: NET.joinRef, join_ref: NET.joinRef }));
+}
+function netSend(msg) {
+  const ws = NET.ws; if (!ws || ws.readyState !== 1 || !NET.joined) return false;
+  msg.from = NET.clientId;
+  ws.send(JSON.stringify({ topic: topic(), event: 'broadcast', payload: { type: 'broadcast', event: 'msg', payload: msg }, ref: String(++NET.ref) }));
+  return true;
+}
+function onNetRaw(m) {
+  if (m.event === 'phx_reply' && m.ref === NET.joinRef) {
+    if (m.payload && m.payload.status === 'ok') {
+      NET.joined = true; netStatus('ok');
+      if (NET.onJoined) { const cb = NET.onJoined; NET.onJoined = null; cb(); }
+      else onRejoined();
+    } else { netStatus('bad'); }
+    return;
+  }
+  if (m.event === 'broadcast' && m.payload && m.payload.payload) { onNetMsg(m.payload.payload); return; }
+  if (m.event === 'presence_diff' && m.payload && m.payload.leaves) {
+    const gone = Object.keys(m.payload.leaves);
+    if (NET.isHost && gone.length) {
+      const before = NET.roster.length;
+      NET.roster = NET.roster.filter((r) => !gone.includes(r.clientId) || r.clientId === NET.clientId);
+      if (NET.roster.length !== before) { assignSlots(); hostBroadcastLobby(); onRosterChangedRace(); }
+    }
+    if (!NET.isHost && NET.hostId && gone.includes(NET.hostId)) { $('lobbyMsg').textContent = '⚠️ เจ้าของห้องหลุดการเชื่อมต่อ... Host disconnected?'; }
+  }
+}
+function onRejoined() {
+  if (!NET.code) return;
+  if (NET.isHost) hostBroadcastLobby(); else sendHello();
+}
+
+// roster entries: { clientId, dev, car, driver, slot }
+function myRosterEntries() {
+  const out = [{ clientId: NET.clientId, dev: 1, car: G.picks[1].car, driver: G.picks[1].driver }];
+  if (G.devCount === 2) out.push({ clientId: NET.clientId, dev: 2, car: G.picks[2].car, driver: G.picks[2].driver });
+  return out;
+}
+function assignSlots() {
+  // host first, then join order
+  NET.roster.sort((a, b) => (a.clientId === NET.clientId ? -1 : 0) - (b.clientId === NET.clientId ? -1 : 0) || a.order - b.order || a.dev - b.dev);
+  NET.roster.forEach((r, i) => { r.slot = i + 1; });
+}
+let joinOrder = 0;
+function hostAddClient(clientId, entries) {
+  const existing = NET.roster.filter((r) => r.clientId === clientId);
+  const others = NET.roster.filter((r) => r.clientId !== clientId).length;
+  if (!existing.length && others + entries.length > 6) { netSend({ t: 'full', to: clientId }); return; }
+  const order = existing.length ? existing[0].order : ++joinOrder;
+  NET.roster = NET.roster.filter((r) => r.clientId !== clientId);
+  for (const e of entries.slice(0, 2)) NET.roster.push({ clientId, dev: e.dev, car: e.car, driver: e.driver, order });
+  assignSlots();
+  hostBroadcastLobby();
+}
+function hostBroadcastLobby() {
+  netSend({ t: 'lobby_state', host: NET.clientId, roster: NET.roster.map((r) => ({ clientId: r.clientId, dev: r.dev, car: r.car, driver: r.driver, slot: r.slot })), track: G.selTrack, racing: G.state === 'race' || G.state === 'count' });
+  renderLobby();
+}
+function sendHello() { netSend({ t: 'hello', entries: myRosterEntries().map((e) => ({ dev: e.dev, car: e.car, driver: e.driver })) }); }
+function sendUpdate() {
+  if (!NET.code) return;
+  if (NET.isHost) { hostAddClient(NET.clientId, myRosterEntries()); }
+  else netSend({ t: 'update', entries: myRosterEntries().map((e) => ({ dev: e.dev, car: e.car, driver: e.driver })) });
+}
+
+function onNetMsg(m) {
+  if (!m || !m.t) return;
+  if (m.from === NET.clientId) return;
+  switch (m.t) {
+    case 'hello': if (NET.isHost) hostAddClient(m.from, m.entries || []); break;
+    case 'update': if (NET.isHost) hostAddClient(m.from, m.entries || []); break;
+    case 'full': if (m.to === NET.clientId) { $('lobbyMsg').textContent = '😢 ห้องเต็มแล้ว (6 คน) Room full'; leaveRoom(true); } break;
+    case 'lobby_state':
+      if (!NET.isHost) {
+        NET.hostId = m.host; NET.roster = m.roster || []; NET.lastRosterAt = performance.now();
+        if (NET.pendingJoin) { NET.pendingJoin = false; clearTimeout(NET.helloTimer); }
+        if (G.state === 'lobby') renderLobby();
+        syncRemoteLobbyPicks();
+      }
+      break;
+    case 'leave':
+      if (NET.isHost) { NET.roster = NET.roster.filter((r) => r.clientId !== m.from); assignSlots(); hostBroadcastLobby(); }
+      humans.filter((p) => p.owner === m.from).forEach((p) => { p.gone = true; p.dnf = !p.finished; if (p.car) p.car.group.visible = false; if (p.label) p.label.visible = false; });
+      if (G.state === 'race') checkRaceEnd();
+      break;
+    case 'start_race':
+      if (!NET.isHost) { startOnlineRace(m); }
+      break;
+    case 'car_state': onCarState(m); break;
+    case 'fin_req':
+      if (NET.isHost && m.race === G.raceId) {
+        const p = humans.find((q) => q.slot === m.slot);
+        if (p && p.finishOrder >= 1000) { p.finishOrder = ++G.finishCounter; netSend({ t: 'fin', race: G.raceId, slot: p.slot, order: p.finishOrder }); checkRaceEnd(); }
+        else if (p && p.finished) netSend({ t: 'fin', race: G.raceId, slot: p.slot, order: p.finishOrder });
+      }
+      break;
+    case 'fin': {
+      if (m.race !== G.raceId) break;
+      const p = humans.find((q) => q.slot === m.slot);
+      if (p) { p.finished = true; p.finishOrder = m.order; G.finishCounter = Math.max(G.finishCounter, m.order); }
+      break; }
+    case 'ai_fin':
+      if (m.race !== G.raceId) break;
+      if (!NET.isHost && aiCars[m.k]) { aiCars[m.k].finished = true; aiCars[m.k].finishOrder = m.order; }
+      break;
+    case 'results': if (!NET.isHost && m.race === G.raceId) applyOnlineResults(m.order); break;
+    case 'lobby_back': if (!NET.isHost) backToLobby(); break;
+  }
+}
+
+// remote car state
+function onCarState(m) {
+  if (G.state !== 'race' && G.state !== 'count' && G.state !== 'finish') return;
+  if (m.race !== G.raceId) return;
+  let p = humans.find((q) => q.kind === 'remote' && q.slot === m.slot);
+  if (!p) return;
+  p.tx = m.x; p.tz = m.z; p.th = m.h; p.ts = m.s; p.tlat = m.lat; p.tspeed = m.speed; p.tprog = m.prog; p.tsteer = m.steer || 0;
+  p.remoteNitro = !!m.nitroOn; p.lastSeen = performance.now();
+  p.lap = m.lap;
+  if (m.finished && !p.finished) { p.finished = true; if (m.finishRank) p.finishOrder = m.finishRank; }
+  if (p.car && (p.carIdx !== m.car || p.driverIdx !== m.driver)) { p.carIdx = m.car; p.driverIdx = m.driver; buildHumanCar(p); }
+}
+function updateRemotes(dt) {
+  const k = 1 - Math.exp(-dt * 10);
+  for (const p of humans) {
+    if (p.kind !== 'remote' || p.gone) continue;
+    const dx = p.tx - p.x, dz = p.tz - p.z;
+    if (dx * dx + dz * dz > 400) { p.x = p.tx; p.z = p.tz; } else { p.x += dx * k; p.z += dz * k; }
+    p.h += angDiff(p.th, p.h) * k;
+    p.speed = p.tspeed; p.lat = p.tlat; p.s = p.ts; p.steer = p.tsteer || 0;
+    p.progress = p.tprog;
+    syncHumanMesh(p);
+    for (const w of p.car.wheels) w.rotation.x += p.speed * 0.064;
+    for (const f of p.car.flames) { f.visible = p.remoteNitro; if (p.remoteNitro) f.scale.setScalar(0.8 + Math.random() * 0.5); }
+  }
+}
+function sendCarStates() {
+  if (!isOnline() || !NET.code) return;
+  for (const p of locals) {
+    netSend({ t: 'car_state', race: G.raceId, slot: p.slot, s: +p.s.toFixed(2), lat: +p.lat.toFixed(2), x: +p.x.toFixed(2), z: +p.z.toFixed(2), h: +p.h.toFixed(3), speed: +p.speed.toFixed(2),
+      lap: p.lap, prog: +p.progress.toFixed(2), nitroOn: p.nitroT > 0 || p.boostT > 0, finished: p.finished, finishRank: p.finished ? p.finishOrder : 0, car: p.carIdx, driver: p.driverIdx, steer: +p.steer.toFixed(2) });
+  }
+}
+
+// lobby UI
+function renderLobby() {
+  const r = NET.roster;
+  $('lobbyCode').textContent = NET.code || '----';
+  $('lobbyCount').textContent = r.length + '/6 คน players';
+  $('lobbyRole').textContent = NET.isHost ? '👑 คุณเป็นเจ้าของห้อง Host' : 'เข้าร่วมแล้ว Joined';
+  let html = '';
+  for (let i = 0; i < 6; i++) {
+    const e = r[i];
+    if (!e) { html += '<div class="rslot empty">P' + (i + 1) + '<br>ว่าง empty</div>'; continue; }
+    const mine = e.clientId === NET.clientId;
+    html += '<div class="rslot' + (mine ? ' mine' : '') + '" style="border-top:5px solid ' + SLOT_COLORS[i] + '">P' + e.slot + ' ' + CARS[e.car].ico + DRIVERS[e.driver].ico + '<br>' + CARS[e.car].th + '<br><small>' + (mine ? '⭐ เครื่องนี้ You' : (e.clientId === NET.hostId || (NET.isHost && e.clientId === NET.clientId) ? '👑 host' : 'เพื่อน Friend')) + (e.dev === 2 ? ' · จอ P2' : '') + '</small></div>';
+  }
+  $('roster').innerHTML = html;
+  $('lobbyTrack').textContent = '🗺️ สนาม: ' + TRACKS[G.selTrack].th + ' · เติม AI ให้ครบ 6 คัน';
+  $('btnLobbyStart').style.display = NET.isHost ? '' : 'none';
+  if (!NET.isHost) $('lobbyMsg').textContent = '⏳ รอเจ้าของห้องกดเริ่มแข่ง... Waiting for host to start';
+  else $('lobbyMsg').textContent = r.length < 2 ? '👋 บอกรหัสห้องให้เพื่อนใส่เพื่อเข้าร่วม' : '✅ พร้อมแล้ว กดเริ่มแข่งได้เลย!';
+}
+function syncRemoteLobbyPicks() {}
+function openLobby(mode) {
+  G.state = 'lobby';
+  $('menu').classList.remove('show'); $('lobby').classList.add('show'); $('finish').classList.remove('show');
+  $('lobbyCodeWrap').style.display = mode === 'join' ? 'none' : '';
+  $('joinWrap').style.display = mode === 'join' ? '' : 'none';
+  applyLayoutClasses();
+}
+function createRoom() {
+  audio();
+  NET.isHost = true; NET.code = genCode(); NET.roster = []; joinOrder = 0;
+  openLobby('create');
+  NET.roster = myRosterEntries().map((e) => Object.assign({ order: 0 }, e)); assignSlots();
+  renderLobby();
+  netConnect(() => { hostAddClient(NET.clientId, myRosterEntries()); });
+  clearInterval(NET.lobbyTimer);
+  NET.lobbyTimer = setInterval(() => { if (NET.isHost && NET.code && G.state === 'lobby') hostBroadcastLobby(); }, 2000);
+}
+function openJoin() { audio(); NET.isHost = false; NET.code = null; openLobby('join'); $('lobbyMsg').textContent = ''; renderLobby(); $('lobbyCode').textContent = '----'; setTimeout(() => $('codeInput').focus(), 50); }
+function joinRoom() {
+  audio();
+  const code = ($('codeInput').value || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+  if (code.length !== 4) { $('lobbyMsg').textContent = 'ใส่รหัส 4 ตัวนะ / Enter 4 characters'; return; }
+  NET.isHost = false; NET.code = code; NET.roster = []; NET.pendingJoin = true;
+  $('lobbyCodeWrap').style.display = ''; $('joinWrap').style.display = 'none';
+  renderLobby();
+  $('lobbyMsg').textContent = '⏳ กำลังเข้าห้อง... Joining...';
+  let tries = 0;
+  netConnect(() => {
+    sendHello();
+    clearInterval(NET.helloTimer);
+    NET.helloTimer = setInterval(() => {
+      if (!NET.pendingJoin) { clearInterval(NET.helloTimer); return; }
+      tries++; sendHello();
+      if (tries > 8) { clearInterval(NET.helloTimer); NET.pendingJoin = false; $('lobbyMsg').textContent = '😢 ไม่พบห้อง ' + code + ' ลองเช็ครหัสอีกครั้ง / Room not found'; }
+    }, 1000);
+  });
+}
+function leaveRoom(keepLobby) {
+  if (NET.code) netSend({ t: 'leave' });
+  NET.wantOpen = false; NET.joined = false;
+  clearInterval(NET.hb); clearInterval(NET.lobbyTimer); clearInterval(NET.helloTimer);
+  try { if (NET.ws) { NET.ws.onclose = null; NET.ws.close(); } } catch (e) {}
+  NET.ws = null; NET.code = null; NET.roster = [];
+  netStatus('off');
+}
+function backToLobby() {
+  clearAllInput(); stopConfetti();
+  G.state = 'lobby'; G.paused = false;
+  $('finish').classList.remove('show'); $('pause').classList.remove('show');
+  document.body.classList.remove('racing');
+  $('lobby').classList.add('show');
+  $('count').style.display = 'none';
+  // rebuild preview humans
+  setupOnlineHumans();
+  buildAI(Math.max(0, 6 - humans.length));
+  resetRace(); G.state = 'lobby';
+  renderLobby();
+}
+
+// build humans list for an online race from roster
+function setupOnlineHumans() {
+  for (const p of humans) { if (p.car) scene.remove(p.car.group); if (p.label) scene.remove(p.label); }
+  humans = []; locals = [];
+  let roster = NET.roster.slice();
+  if (!roster.length) roster = myRosterEntries().map((e, i) => Object.assign({ slot: i + 1 }, e));
+  for (const e of roster) {
+    const mine = e.clientId === NET.clientId;
+    const p = newHuman(mine ? 'local' : 'remote', e.slot, mine ? e.dev : 0);
+    p.owner = e.clientId;
+    if (mine) { p.carIdx = G.picks[e.dev].car; p.driverIdx = G.picks[e.dev].driver; }
+    else { p.carIdx = e.car; p.driverIdx = e.driver; }
+    p.name = 'P' + e.slot;
+    humans.push(p); if (mine) locals.push(p);
+  }
+  // dev mapping: if this device has only 1 slot, that player uses dev 1 controls/HUD
+  if (locals.length === 1) locals[0].dev = 1;
+  for (const p of humans) buildHumanCar(p);
+}
+function startOnlineRace(m) {
+  if (m && m.roster) NET.roster = m.roster;
+  G.raceId = (m && m.raceId) || (G.raceId + 1);
+  const track = m ? m.track : G.selTrack;
+  setupOnlineHumans();
+  const aiN = m && m.aiFill != null ? m.aiFill : Math.max(0, 6 - humans.length);
+  clearAllInput();
+  G.trackIdx = track;
+  buildTrack(track);
+  buildAI(aiN);
+  resetRace();
+  G.raceId = (m && m.raceId) || G.raceId;
+  G.state = 'count'; G.countT = 0; G.countN = 4; G.paused = false;
+  showRaceUI();
+}
+function hostStart() {
+  audio();
+  if (!NET.isHost) return;
+  NET.raceNo++;
+  const raceId = NET.raceNo;
+  const roster = NET.roster.map((r) => ({ clientId: r.clientId, dev: r.dev, car: r.car, driver: r.driver, slot: r.slot }));
+  // refresh picks
+  for (const r of roster) if (r.clientId === NET.clientId) { r.car = G.picks[r.dev].car; r.driver = G.picks[r.dev].driver; }
+  const msg = { t: 'start_race', track: G.selTrack, aiFill: Math.max(0, 6 - roster.length), roster, raceId };
+  netSend(msg);
+  startOnlineRace(msg);
+}
+function onRosterChangedRace() {
+  // a client left during race: mark its cars gone
+  const ids = NET.roster.map((r) => r.clientId);
+  for (const p of humans) if (p.kind === 'remote' && !ids.includes(p.owner)) { p.gone = true; if (!p.finished) p.dnf = true; if (p.car) p.car.group.visible = false; }
+  if (G.state === 'race') checkRaceEnd();
+}
+function endRaceOnline() {
+  if (G.resultsSent) return;
+  G.resultsSent = true;
+  const st = sortStandings(allRacers());
+  const order = st.map((r) => r.h ? { slot: r.h.slot, dnf: r.dnf } : { ai: r.k });
+  netSend({ t: 'results', race: G.raceId, order });
+  applyOnlineResults(order);
+}
+function applyOnlineResults(order) {
+  if (G.state === 'finish') return;
+  G.state = 'finish'; clearAllInput();
+  // assign finish orders according to host result for non-finished
+  const st = [];
+  order.forEach((o, k) => {
+    if (o.slot != null) { const p = humans.find((q) => q.slot === o.slot); if (p) { p.place = k + 1; if (!p.finished) p.dnf = !!o.dnf; st.push({ h: p, ai: null, finished: p.finished, dnf: p.dnf }); } }
+    else if (aiCars[o.ai]) st.push({ h: null, ai: aiCars[o.ai], k: o.ai, finished: aiCars[o.ai].finished });
+  });
+  const winner = st[0];
+  let title = winner && winner.h ? '🏆 ' + winner.h.name + ' ชนะ!' : '🏆 AI ชนะ!';
+  const mine = locals.slice().sort((a, b) => a.place - b.place)[0];
+  $('finTitle').innerHTML = title + '<small>' + T.def.th + ' · ห้อง ' + NET.code + (mine ? ' · ' + mine.name + ' อันดับ ' + mine.place : '') + '</small>';
+  $('scoreBoard').innerHTML = '🌐 ห้อง ' + NET.code + ' · ' + humans.length + ' คน';
+  renderPodium(st);
+  $('cupTable').innerHTML = '';
+  $('btnNext').style.display = NET.isHost ? '' : 'none';
+  $('btnNext').innerHTML = '🔁 กลับห้องรอ (LOBBY)<small>BACK TO LOBBY</small>';
+  $('btnAgain').style.display = NET.isHost ? '' : 'none';
+  startConfetti();
+  showFinishOverlay(1800);
+}

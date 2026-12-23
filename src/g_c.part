@@ -1,0 +1,319 @@
+
+// ---------------- AI (smart human-like drivers) ----------------
+function headingAt(s) { const f = frameAt(s); return Math.atan2(f.t.x, f.t.z); }
+function turnAhead(u) { return angDiff(headingAt(u + 32), headingAt(u + 12)); }
+function aiS(a) { return ((a.u % T.len) + T.len) % T.len; }
+function leadProgress() { let m = -1e9; for (const p of humans) if (!p.gone) m = Math.max(m, p.progress); return m === -1e9 ? 0 : m; }
+function updateAI(dt) {
+  const L = T.len;
+  const racing = G.state === 'race';
+  const all = aiCars.map((a) => ({ a, u: a.u, lat: a.lat, sp: a.speed }));
+  for (const p of humans) all.push({ a: null, u: p.progress, lat: p.lat, sp: Math.max(0, p.speed) });
+  const lead = leadProgress();
+  for (let k = 0; k < aiCars.length; k++) {
+    const a = aiCars[k];
+    const P = a.persona;
+    if (racing) {
+      const s = aiS(a);
+      const turn = turnAhead(a.u);
+      const turnFar = angDiff(headingAt(a.u + 52), headingAt(a.u + 32));
+      const tight = Math.abs(turn);
+      let target = P.pace;
+      target *= 1 - clamp((tight - 0.22) * 0.55, 0, 0.22) * (1.25 - P.corner * 0.25);
+      let desired = P.lane * (1 - clamp(tight * 1.2, 0, 0.75));
+      desired += clamp(turn * 9.0, -1, 1) * 4.2 * P.corner;
+      const z = zoneAt(s);
+      const zNext = zoneAt(s + 18);
+      const free = z.limit === 'free';
+      let zoneCap = 99;
+      if (!free) { const lim = z.limit / KMH; zoneCap = lim - (P.tier === 'rookie' ? 0.5 : 0); if (target > zoneCap) target = zoneCap; }
+      if (zNext.limit !== 'free' && zNext !== z && free) { const limN = zNext.limit / KMH; if (target > limN + 2) target = limN + 2; }
+      if (zNext.limit !== 'free' && zNext !== z) { const limN = zNext.limit / KMH; if (a.speed > limN + 1.5 && target > limN) target = limN; }
+      a.nitroCool -= dt;
+      if (a.nitroT > 0) a.nitroT -= dt;
+      const straight = tight < 0.12 && Math.abs(turnFar) < 0.16;
+      if (a.nitroT <= 0 && a.nitroCool <= 0 && a.fuel > 8 && !a.pit && (free || (straight && z.limit >= 120)) && Math.random() < dt * (free ? 2.2 : 0.8) * P.nitroSkill) {
+        a.nitroT = 1.5 + P.nitroSkill * 0.6; a.nitroCool = 3.5 + (1 - P.nitroSkill) * 4 + Math.random() * 2;
+      }
+      if (a.boostT > 0) a.boostT -= dt;
+      if (!free) { a.nitroT = Math.min(a.nitroT, 0); }
+      if (a.nitroT > 0 && free) target = Math.max(target, 36.5);
+      if (a.boostT > 0 && free) target = Math.max(target, 34);
+      let padLat = null;
+      if (!a.pit) for (const pd of T.pads) { let ds = pd.s - s; if (ds < -L / 2) ds += L; if (ds > 4 && ds < 30) { padLat = pd.lat; break; } }
+      a.fuel -= dt * (100 / (FUEL_SECONDS * (P.tier === 'rookie' ? 1.25 : 1.1))) * (a.nitroT > 0 ? 1.5 : 1);
+      if (!a.pit && a.fuel < 30) {
+        let best = null, bestD = 1e9;
+        for (const st of T.stations) { let d = st.s + st.len - s; if (d < 0) d += L; if (d < bestD) { bestD = d; best = st; } }
+        if (best && bestD < 150) a.pit = best;
+      }
+      if (a.pit) {
+        const st = a.pit;
+        let rel = s - st.s; if (rel > L / 2) rel -= L; if (rel < -L / 2) rel += L;
+        const pitLat = st.side * (ROAD_HW + 3.0);
+        if (rel > -28 && rel < st.len - 4) desired = pitLat;
+        else if (rel >= st.len - 4) a.pit = null;
+        if (rel >= -2 && rel <= st.len && Math.abs(a.lat - pitLat) < 5) {
+          a.fuel = Math.min(100, a.fuel + 75 * dt);
+          target = Math.min(target, 17);
+          if (a.fuel >= 99.5 && rel > st.len * 0.45) a.pit = null;
+        } else if (rel > -28) target = Math.min(target, 21);
+        if (a.fuel <= 0) target = Math.min(target, 12);
+      }
+      if (a.fuel <= 0 && !a.pit) target = Math.min(target, 9);
+      let blocker = null, blockDs = 1e9;
+      for (const o of all) {
+        if (o.a === a) continue;
+        const ds = o.u - a.u;
+        if (ds > 0.5 && ds < P.look && Math.abs(o.lat - desired) < 3.8 && o.sp < a.speed + 1.0) { if (ds < blockDs) { blockDs = ds; blocker = o; } }
+      }
+      a.passT -= dt;
+      if (blocker) {
+        if (a.passSide === 0 || a.passT <= 0) {
+          const score = (side) => {
+            const lane = clamp(blocker.lat + side * 3.9, -AI_LANE_MAX, AI_LANE_MAX);
+            let sc = Math.abs(lane - a.lat) * 0.35;
+            if (Math.abs(blocker.lat + side * 3.9) > AI_LANE_MAX + 0.6) sc += 6;
+            for (const o of all) { if (o.a === a) continue; const ds = o.u - a.u; if (ds > -7 && ds < P.look + 4 && Math.abs(o.lat - lane) < 2.5) sc += 4 + (ds > 0 ? 2 : 0); }
+            if (a.pit) sc += Math.abs(lane - desired) * 0.5;
+            sc -= side * Math.sign(P.lane || 1) * 0.2 * P.eager;
+            return { lane, sc };
+          };
+          const L1 = score(-1), R1 = score(1);
+          const pick = L1.sc <= R1.sc ? -1 : 1;
+          a.passSide = pick; a.passLane = (pick < 0 ? L1 : R1).lane; a.passT = 1.3 + (1 - P.eager) * 0.6;
+        } else a.passLane = clamp(blocker.lat + a.passSide * 3.9, -AI_LANE_MAX, AI_LANE_MAX);
+        desired = a.passLane;
+        const clearGap = Math.abs(a.passLane - blocker.lat);
+        if (blockDs < 9 && clearGap < 2.6) target = Math.min(target, Math.max(blocker.sp - 0.5, 10));
+        else if (blockDs < 12) target = Math.min(target, Math.max(blocker.sp + 1.5, 12));
+      } else if (a.passT <= 0) {
+        a.passSide = 0;
+        if (padLat != null && !a.pit) {
+          let busy = false;
+          for (const o of all) { if (o.a === a) continue; const ds = o.u - a.u; if (ds > -4 && ds < 14 && Math.abs(o.lat - padLat) < 2.4) busy = true; }
+          if (!busy) desired = lerp(desired, padLat, 0.8);
+        }
+      } else if (a.passSide !== 0) desired = a.passLane;
+      let rep = 0;
+      for (const o of all) {
+        if (o.a === a) continue;
+        const ds = o.u - a.u, dl = a.lat - o.lat;
+        if (Math.abs(ds) < 6.5 && Math.abs(dl) < 3.4) {
+          const dir = Math.abs(dl) < 0.15 ? (a.lat >= 0 ? 1 : -1) * (k % 2 ? -1 : 1) || 1 : Math.sign(dl);
+          rep += dir * (3.4 - Math.abs(dl)) * 0.55;
+        }
+      }
+      desired = clamp(desired + clamp(rep, -2.2, 2.2), a.pit ? -(ROAD_HW + 5.5) : -AI_LANE_MAX, a.pit ? ROAD_HW + 5.5 : AI_LANE_MAX);
+      if (a.pit) { const st = a.pit; let rel = s - st.s; if (rel > L / 2) rel -= L; if (rel >= -4 && rel < st.len) desired = st.side * (ROAD_HW + 3.0); }
+      a.laneT -= dt;
+      const emg = rep !== 0 && Math.abs(rep) > 0.9;
+      if (a.laneGoal == null) a.laneGoal = desired;
+      if (a.pit || emg || a.laneT <= 0 || (blocker && Math.abs(desired - a.laneGoal) > 1.2 && a.laneT < 0.5)) {
+        if (Math.abs(desired - a.laneGoal) > 0.6 || a.pit) { a.laneGoal = desired; a.laneT = a.pit ? 0.3 : 0.9 + Math.random() * 0.4; }
+        else a.laneGoal = lerp(a.laneGoal, desired, 0.3);
+      } else if (!blocker && a.passSide === 0) a.laneGoal = lerp(a.laneGoal, desired, 0.04);
+      a.targetLat = a.laneGoal;
+      const want = clamp((a.targetLat - a.lat) * 2.4, -3.8, 3.8);
+      a.latVel = lerp(a.latVel, want, 1 - Math.exp(-dt * 4.0));
+      a.lat += a.latVel * dt;
+      if (a.speed > zoneCap + 0.3) a.speed = Math.max(zoneCap, a.speed - 16 * dt);
+      const rate = target < a.speed ? 2.6 : 1.4;
+      a.speed = lerp(a.speed, target, 1 - Math.exp(-dt * rate));
+      if (a.speed < 7 && a.fuel > 0) a.speed = Math.min(7, a.speed + 10 * dt);
+      const gap = lead - a.u;
+      if (gap > 90) a.speed += Math.min(2.0, (gap - 90) * 0.015) * dt * 3;
+      a.u += Math.max(a.speed, 0) * dt;
+      for (const pd of T.pads) {
+        let ds = pd.s - s; if (ds > L / 2) ds -= L; if (ds < -L / 2) ds += L;
+        if (Math.abs(ds) < 3 && Math.abs(pd.lat - a.lat) < 2.6 && a.padCool <= 0) { a.boostT = 1.6; a.padCool = 2.5; }
+      }
+      a.padCool -= dt;
+      if (!a.finished && a.u >= LAPS * L) { a.finished = true; a.finishTime = G.raceTime; a.finishOrder = ++G.finishCounter; if (isOnline() && NET.isHost) netSend({ t: 'ai_fin', race: G.raceId, k, order: a.finishOrder, time: G.raceTime }); }
+    } else if (G.state === 'finish') {
+      a.speed = lerp(a.speed, 14, dt); a.u += a.speed * dt;
+      a.latVel = lerp(a.latVel, 0, dt * 3);
+    } else a.speed = 0;
+  }
+  if (racing) {
+    for (let i = 0; i < aiCars.length; i++) {
+      const a = aiCars[i];
+      for (let j = 0; j < all.length; j++) {
+        const o = all[j]; if (o.a === a) continue;
+        const ds = o.u - a.u, dl = a.lat - o.lat;
+        if (Math.abs(ds) < 4.2 && Math.abs(dl) < 2.1) {
+          const dir = Math.abs(dl) < 0.05 ? (i % 2 ? 1 : -1) : Math.sign(dl);
+          const push = (2.1 - Math.abs(dl)) * (o.a ? 0.5 : 0.8);
+          a.lat += dir * push * Math.min(1, dt * 8);
+          a.latVel += dir * push * 1.5 * dt * 4;
+        }
+      }
+      const lim = a.pit ? ROAD_HW + 5.5 : ROAD_HW - 1.2;
+      a.lat = clamp(a.lat, -lim, lim);
+    }
+  }
+  for (const a of aiCars) {
+    placeAI(a);
+    for (const w of a.car.wheels) w.rotation.x += a.speed * 0.064;
+    const steerAng = clamp(a.latVel / Math.max(a.speed, 6) * 1.6 + turnAhead(a.u) * 0.35, -0.45, 0.45);
+    a.car.wheels[0].rotation.y = steerAng; a.car.wheels[1].rotation.y = steerAng;
+    const fl = a.nitroT > 0 || a.boostT > 0;
+    for (const f of a.car.flames) { f.visible = fl; if (fl) f.scale.setScalar(0.8 + Math.random() * 0.5); }
+  }
+}
+
+// ---------------- finish ----------------
+function finishHuman(p) {
+  p.finished = true; p.finishTime = G.raceTime;
+  if (isOnline() && !NET.isHost) {
+    p.finishOrder = 1000 + p.slot; // provisional until host assigns
+    netSend({ t: 'fin_req', race: G.raceId, slot: p.slot, time: G.raceTime });
+  } else {
+    p.finishOrder = ++G.finishCounter;
+    if (isOnline()) netSend({ t: 'fin', race: G.raceId, slot: p.slot, order: p.finishOrder });
+  }
+  sfx.finish();
+  const d = devOf(p);
+  if (d) { const el = $('p' + d + 'fin'); el.innerHTML = '🏁 เข้าเส้นชัย!<small>FINISHED · รอผล...</small>'; el.className = 'pfin show'; }
+  checkRaceEnd();
+}
+function humansDone() { return humans.filter((p) => !p.gone).every((p) => p.finished || p.dnf); }
+function checkRaceEnd() {
+  if (G.state !== 'race') return;
+  if (isOnline() && !NET.isHost) return; // guests wait for host 'results'
+  if (!humansDone()) {
+    // if at least one human finished, give others a grace period? no: wait for all humans
+    return;
+  }
+  if (isOnline()) endRaceOnline(); else endRaceLocal();
+}
+function medalList() { return ['🥇', '🥈', '🥉', '🎖️', '🎗️', '🏁', '🏁', '🏁']; }
+function racerLabel(r) {
+  if (r.h) return humanName(r.h) + (r.h.kind === 'local' ? '' : '');
+  return r.ai.def.ico + ' AI ' + r.ai.def.th;
+}
+function renderPodium(st) {
+  const medals = medalList();
+  const order = st.length >= 3 ? [1, 0, 2] : (st.length === 2 ? [1, 0] : [0]);
+  $('podium').innerHTML = order.map((k) => '<div class="pod p' + (k + 1) + '"><div class="e">' + medals[k] + '</div>' + (st[k] ? '<div class="nm">' + (st[k].h ? st[k].h.name + '<br>' + DRIVERS[st[k].h.driverIdx].ico : 'AI ' + st[k].ai.def.ico) + '</div>' : '') + '</div>').join('');
+  $('standings').innerHTML = '<div class="stHead">🏁 ลำดับเข้าเส้นชัย Finish Order</div>' + st.map((r, k) => '<div class="stRow' + (r.h && r.h.kind === 'local' ? (r.h.dev === 1 ? ' me1' : ' me2') : '') + '"><span>' + medals[k] + ' อันดับ ' + (k + 1) + '</span><span>' + racerLabel(r) + (r.dnf ? ' (ออกจากเกม)' : '') + '</span></div>').join('');
+}
+function showFinishOverlay(delay) {
+  setTimeout(() => { if (G.state === 'finish' && !G.finishShown) { G.finishShown = true; $('finish').classList.add('show'); document.body.classList.remove('racing'); clearAllInput(); } }, delay);
+}
+function endRaceLocal() {
+  G.state = 'finish'; clearAllInput();
+  const st = sortStandings(allRacers());
+  st.forEach((r, k) => { if (r.h) r.h.place = k + 1; });
+  const p1 = locals[0], p2 = locals[1];
+  const r1 = st.findIndex((r) => r.h === p1), r2 = st.findIndex((r) => r.h === p2);
+  let title;
+  if (r1 < r2) { G.score[1]++; title = '🏆 P1 ชนะ!'; if (G.mode === 'cup') G.cupWins[1]++; }
+  else { G.score[2]++; title = '🏆 P2 ชนะ!'; if (G.mode === 'cup') G.cupWins[2]++; }
+  if (st[0].ai) title += '<small>แต่อันดับ 1 ของสนามคือ AI ' + st[0].ai.def.ico + '</small>';
+  const pts = [15, 12, 10, 8, 6, 4];
+  if (G.mode === 'cup') st.forEach((r, k) => { const key = r.h ? 'P' + r.h.dev : 'AI' + r.k; G.cupPts[key] = (G.cupPts[key] || 0) + pts[k]; });
+  $('finTitle').innerHTML = title + '<small>' + T.def.th + ' · P1 อันดับ ' + (r1 + 1) + ' · P2 อันดับ ' + (r2 + 1) + '</small>';
+  $('scoreBoard').innerHTML = '<span class="s1">P1 ' + G.score[1] + '</span> - <span class="s2">' + G.score[2] + ' P2</span>';
+  renderPodium(st);
+  if (G.mode === 'cup') {
+    const last = G.cupRace >= 2;
+    const keys = Object.keys(G.cupPts).sort((a, b) => G.cupPts[b] - G.cupPts[a]);
+    $('cupTable').innerHTML = '🏆 ทัวร์นาเมนต์ Cup (สนาม ' + (G.cupRace + 1) + '/3) · ชนะ P1 ' + G.cupWins[1] + ' - ' + G.cupWins[2] + ' P2<br>' + keys.map((k) => k + ': ' + G.cupPts[k]).join(' · ') +
+      (last ? '<br>🎉 แชมป์ทัวร์นาเมนต์ 2P Cup: ' + (G.cupWins[1] > G.cupWins[2] ? 'P1 🏆' : G.cupWins[2] > G.cupWins[1] ? 'P2 🏆' : (G.cupPts.P1 >= G.cupPts.P2 ? 'P1 🏆' : 'P2 🏆')) : '');
+    $('btnNext').style.display = last ? 'none' : '';
+  } else { $('cupTable').innerHTML = ''; $('btnNext').style.display = ''; }
+  $('btnNext').innerHTML = '🏁 สนามถัดไป<small>NEXT TRACK</small>';
+  startConfetti();
+  showFinishOverlay(1800);
+}
+
+// ---------------- confetti ----------------
+const conf = $('confetti'); const cg = conf.getContext('2d');
+let confetti = [], confOn = false;
+function startConfetti() {
+  conf.width = window.innerWidth; conf.height = window.innerHeight; confetti = [];
+  const cols = ['#ff6b6b', '#ffd43b', '#69db7c', '#4dabf7', '#f06595', '#845ef7', '#ff922b'];
+  for (let i = 0; i < 140; i++) confetti.push({ x: Math.random() * conf.width, y: -Math.random() * conf.height, vy: 120 + Math.random() * 200, vx: (Math.random() - 0.5) * 80, s: 6 + Math.random() * 8, c: cols[i % cols.length], r: Math.random() * 6, vr: (Math.random() - 0.5) * 10 });
+  confOn = true;
+}
+function stopConfetti() { confOn = false; cg.clearRect(0, 0, conf.width, conf.height); }
+function drawConfetti(dt) {
+  if (!confOn) return;
+  cg.clearRect(0, 0, conf.width, conf.height);
+  for (const p of confetti) { p.y += p.vy * dt; p.x += p.vx * dt; p.r += p.vr * dt; if (p.y > conf.height + 10) p.y = -10; cg.save(); cg.translate(p.x, p.y); cg.rotate(p.r); cg.fillStyle = p.c; cg.fillRect(-p.s / 2, -p.s / 2, p.s, p.s * 0.6); cg.restore(); }
+}
+
+// ---------------- cameras ----------------
+const menuCam = new THREE.PerspectiveCamera(55, 1, 0.1, 900);
+let previewAngle = 0;
+function desiredCam(p) {
+  const fx = Math.sin(p.h), fz = Math.cos(p.h);
+  const back = 10.5, up = 4.6;
+  const c = new THREE.Vector3(p.x - fx * back, up, p.z - fz * back);
+  const loc = locate(c.x, c.z, p.hint);
+  let limL = ROAD_HW + 0.6, limR = -(ROAD_HW + 0.6);
+  for (const st of T.stations) { if (loc.s >= st.s - 14 && loc.s <= st.s + st.len + 6) { if (st.side > 0) limL = ROAD_HW + 7.2; else limR = -(ROAD_HW + 7.2); } }
+  if (loc.lat > limL || loc.lat < limR) { const f = frameAt(loc.s); const l = loc.lat > limL ? limL : limR; c.x = f.p.x + f.n.x * l; c.z = f.p.z + f.n.z * l; }
+  const look = new THREE.Vector3(p.x + fx * 7, 1.4, p.z + fz * 7);
+  return { p: c, look };
+}
+function snapCam(p) { const d = desiredCam(p); p.camPos.copy(d.p); p.camLook.copy(d.look); p.cam.position.copy(d.p); p.cam.lookAt(d.look); p.snapped = true; }
+function updateCam(p, dt, aspect) {
+  if (!p.snapped) snapCam(p);
+  const d = desiredCam(p);
+  p.camPos.lerp(d.p, 1 - Math.exp(-dt * 6)); p.camLook.lerp(d.look, 1 - Math.exp(-dt * 8));
+  p.cam.position.copy(p.camPos);
+  if (p.nitroT > 0 || p.boostT > 0) { p.cam.position.x += (Math.random() - 0.5) * 0.08; p.cam.position.y += (Math.random() - 0.5) * 0.08; }
+  const flip = p.dev === 2 && G.flip2 && localCount() === 2;
+  p.cam.up.set(0, flip ? -1 : 1, 0);
+  p.cam.lookAt(p.camLook);
+  const targetFov = (aspect < 1 ? 68 : 62) + clamp((p.speed - 20) / 20, 0, 1) * 12 + (p.nitroT > 0 ? 6 : 0);
+  p.cam.fov = lerp(p.cam.fov, targetFov, 1 - Math.exp(-dt * 4));
+  if (Math.abs(p.cam.aspect - aspect) > 1e-4) p.cam.aspect = aspect;
+  p.cam.updateProjectionMatrix();
+}
+function updateMenuCam(dt) {
+  previewAngle += dt * 0.4;
+  const c = locals[0] || humans[0]; if (!c) return;
+  const cx = (c.x + (locals[1] ? locals[1].x : c.x)) / 2, cz = (c.z + (locals[1] ? locals[1].z : c.z)) / 2;
+  const r = locals[1] ? 15 : 11;
+  const a = c.h + Math.PI + Math.sin(previewAngle) * 0.6;
+  menuCam.position.set(cx + Math.sin(a) * r, 6.0, cz + Math.cos(a) * r);
+  menuCam.lookAt(cx, 1.0, cz);
+  menuCam.up.set(0, 1, 0);
+  const aspect = VW / VH;
+  menuCam.aspect = aspect;
+  // shift so cars appear in the free area not covered by the panel
+  if (VH >= VW) menuCam.setViewOffset(VW, VH, 0, VH * 0.36, VW, VH);
+  else menuCam.setViewOffset(VW, VH, VW * 0.30, 0, VW, VH);
+  menuCam.updateProjectionMatrix();
+}
+function renderViews(dt) {
+  renderer.setScissorTest(true);
+  const rects = viewRects();
+  if (G.state === 'menu' || G.state === 'lobby') {
+    updateMenuCam(dt);
+    for (const p of humans) if (p.label) p.label.visible = false;
+    renderer.setViewport(0, 0, VW, VH); renderer.setScissor(0, 0, VW, VH);
+    renderer.render(scene, menuCam);
+    renderer.setScissorTest(false);
+    return;
+  }
+  for (const rc of rects) {
+    const p = locals.find((q) => q.dev === rc.p) || locals[0];
+    if (!p) continue;
+    updateCam(p, dt, rc.w / rc.h);
+    for (const q of humans) if (q.label) q.label.visible = (q !== p) && !q.gone && q.label.position.distanceTo(p.cam.position) > 6.5;
+    renderer.setViewport(rc.x, rc.y, rc.w, rc.h); renderer.setScissor(rc.x, rc.y, rc.w, rc.h);
+    renderer.render(scene, p.cam);
+  }
+  renderer.setScissorTest(false);
+}
+window.addEventListener('resize', () => {
+  VW = window.innerWidth; VH = window.innerHeight;
+  renderer.setSize(VW, VH);
+  if (confOn) { conf.width = VW; conf.height = VH; }
+  applyLayoutClasses();
+});
+window.addEventListener('orientationchange', () => setTimeout(() => { VW = window.innerWidth; VH = window.innerHeight; renderer.setSize(VW, VH); applyLayoutClasses(); }, 150));

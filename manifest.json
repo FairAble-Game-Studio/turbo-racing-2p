@@ -1,0 +1,25 @@
+{
+  "name": "รถแข่ง 2 คน / Turbo Racing 2P",
+  "short_name": "รถแข่ง 2 คน",
+  "description": "A 3D racing game for 2 players: split-screen on one device or online with a room code.",
+  "start_url": "./index.html",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#b42828",
+  "theme_color": "#b42828",
+  "icons": [
+    {
+      "src": "./icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "./icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}

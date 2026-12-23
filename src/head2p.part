@@ -1,0 +1,394 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+<meta charset="utf-8">
+<link rel="icon" href="data:,">
+<meta name="viewport" content="width=device-width, initial-scale=1, minimum-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<title>รถแข่ง 2 คน Turbo Racing 2P</title>
+<style>
+  html, body { margin:0; padding:0; width:100%; height:100%; overflow:hidden; background:#8fd3ff; font-family:"Noto Sans Thai","Trebuchet MS",Arial,sans-serif;
+    -webkit-user-select:none; user-select:none; -webkit-touch-callout:none; touch-action:none; overscroll-behavior:none; position:fixed; inset:0; }
+  #c { display:block; width:100%; height:100%; outline:none; touch-action:none; }
+  #fallback { display:none; position:fixed; inset:0; align-items:center; justify-content:center; color:#fff; background:#1e3a8a; font-size:20px; text-align:center; padding:20px; z-index:50; }
+
+  /* ---- split halves ---- */
+  .half { position:fixed; z-index:3; pointer-events:none; overflow:hidden; display:none; }
+  body.racing .half, body.splitscreen .half { display:block; }
+  body.portrait .half1 { left:0; right:0; top:50%; bottom:0; }
+  body.portrait .half2 { left:0; right:0; top:0; height:50%; }
+  body.landscape .half1 { top:0; bottom:0; left:0; width:50%; }
+  body.landscape .half2 { top:0; bottom:0; left:50%; right:0; }
+  .half .inner { position:absolute; inset:0; }
+  .half2.flip .inner { transform:rotate(180deg); }
+
+  .phud { position:absolute; top:5px; left:5px; right:5px; display:flex; flex-wrap:wrap; gap:3px; justify-content:center; align-items:stretch; }
+  .chip { display:flex; flex-direction:column; align-items:center; justify-content:center; background:rgba(255,255,255,0.92); border:2px solid #fff; border-radius:11px; padding:1px 6px;
+          font-weight:900; font-size:13px; color:#1e3a8a; box-shadow:0 2px 0 rgba(0,0,0,0.18); white-space:nowrap; line-height:1.1; }
+  .chip .en { font-size:8px; opacity:.7; font-weight:700; }
+  .badge { font-size:17px; min-width:38px; color:#fff; text-shadow:0 2px 2px rgba(0,0,0,.35); }
+  .half1 .badge { background:linear-gradient(#ff6b6b,#e03131); }
+  .half2 .badge { background:linear-gradient(#ffd43b,#f59f00); color:#5c3d00; text-shadow:none; }
+  .chip.pos { background:#fff3bf; color:#b45309; }
+  .lim { background:#fff; border:3px solid #e03131; color:#c92a2a; border-radius:50%; width:40px; height:40px; padding:0; box-sizing:border-box; font-size:15px; }
+  .lim.free { border-color:#7048e8; background:linear-gradient(135deg,#ffd43b,#ff922b,#f06595,#845ef7); color:#fff; border-radius:12px; width:auto; padding:0 6px; font-size:12px; }
+  .lim.over { animation:blink .3s infinite alternate; }
+  .bar { width:52px; height:7px; border-radius:5px; background:#dee2e6; overflow:hidden; margin-top:2px; border:1px solid #adb5bd; }
+  .bar > div { height:100%; width:100%; }
+  .fuelFill { background:#2f9e44; } .nitroFill { background:linear-gradient(90deg,#ff922b,#f03e3e); width:0%; }
+  .fuelChip.warn .fuelFill { background:#f59f00; }
+  .fuelChip.low .fuelFill { background:#e03131; }
+  .fuelChip.low { animation:blink .5s infinite alternate; color:#c92a2a; }
+  @keyframes blink { from { filter:brightness(1); } to { filter:brightness(1.35); background:#ffe3e3; } }
+  .nitroChip.full { box-shadow:0 0 0 3px #ff922b, 0 2px 0 rgba(0,0,0,0.18); }
+  .ptoast { position:absolute; left:50%; top:30%; transform:translate(-50%,-50%); padding:4px 12px; border-radius:14px; background:rgba(255,255,255,0.94);
+           color:#1e3a8a; font-weight:900; font-size:16px; opacity:0; transition:opacity .2s; pointer-events:none; text-align:center; box-shadow:0 3px 0 rgba(0,0,0,0.18); max-width:92%; white-space:nowrap; }
+  .ptoast .en { display:block; font-size:11px; opacity:.8; }
+  .ptoast.show { opacity:1; }
+  .ptoast.bad { background:#fff0f0; color:#c92a2a; border:3px solid #ff8787; }
+  .ptoast.good { background:#ebfbee; color:#2b8a3e; border:3px solid #69db7c; }
+  .pfin { position:absolute; left:50%; top:45%; transform:translate(-50%,-50%); display:none; padding:8px 18px; border-radius:18px; background:rgba(255,255,255,.95);
+          font-weight:900; font-size:26px; color:#e8590c; text-align:center; box-shadow:0 4px 0 rgba(0,0,0,.2); border:4px solid #ffd43b; }
+  .pfin small { display:block; font-size:13px; color:#1c7ed6; }
+  .pfin.show { display:block; }
+
+  /* ---- touch buttons ---- */
+  .tbtn { position:absolute; z-index:4; border:4px solid rgba(255,255,255,0.92); color:#fff; font-weight:900; text-align:center; pointer-events:auto;
+          display:none; flex-direction:column; align-items:center; justify-content:center; line-height:1.05;
+          touch-action:none; -webkit-touch-callout:none; -webkit-tap-highlight-color:transparent; cursor:pointer;
+          box-shadow:0 5px 0 rgba(0,0,0,0.3), 0 8px 16px rgba(0,0,0,0.2); text-shadow:0 2px 3px rgba(0,0,0,0.4); padding:0; font-family:inherit; }
+  body.racing .tbtn { display:flex; }
+  body.autogas .tbtn.gas { display:none !important; }
+  .tbtn .big { font-size:28px; } .tbtn .lbl { font-size:11px; margin-top:2px; }
+  .tbtn.pressed { transform:translateY(4px) scale(.96); box-shadow:0 1px 0 rgba(0,0,0,0.3); filter:brightness(1.2); }
+  .tbtn.left, .tbtn.right { bottom:14px; width:80px; height:80px; border-radius:22px; background:linear-gradient(#4dabf7,#1c7ed6); }
+  .tbtn.left { left:10px; } .tbtn.right { left:98px; }
+  .half1 .tbtn.left, .half1 .tbtn.right { background:linear-gradient(#4dabf7,#1864ab); }
+  .half2 .tbtn.left, .half2 .tbtn.right { background:linear-gradient(#ffa94d,#e67700); }
+  .tbtn.nitro { right:12px; bottom:14px; width:84px; height:84px; border-radius:50%; background:linear-gradient(#ffa94d,#e8590c); }
+  .tbtn.nitro.ready { animation:nitroPulse .8s infinite alternate; }
+  @keyframes nitroPulse { from { box-shadow:0 5px 0 rgba(0,0,0,0.3); } to { box-shadow:0 5px 0 rgba(0,0,0,0.3), 0 0 0 8px rgba(255,212,59,.7); } }
+  .tbtn.nitro.empty { filter:grayscale(.6) brightness(.85); }
+  .tbtn.brake { right:104px; bottom:14px; width:58px; height:58px; border-radius:50%; background:linear-gradient(#ff8787,#e03131); }
+  .tbtn.brake .big { font-size:20px; } .tbtn.brake .lbl { font-size:9px; }
+  .tbtn.gas { right:14px; bottom:106px; width:76px; height:76px; border-radius:50%; background:linear-gradient(#69db7c,#2f9e44); }
+  body.landscape .tbtn.left, body.landscape .tbtn.right { width:72px; height:72px; }
+  body.landscape .tbtn.right { left:88px; }
+  body.landscape .tbtn.nitro { width:76px; height:76px; }
+  body.landscape .tbtn.brake { right:94px; width:54px; height:54px; }
+  @media (max-width: 760px) and (orientation: landscape) {
+    body.landscape .tbtn.left, body.landscape .tbtn.right { width:64px; height:64px; border-width:3px; }
+    body.landscape .tbtn.right { left:78px; }
+    body.landscape .tbtn .big { font-size:24px; }
+    body.landscape .tbtn.nitro { width:68px; height:68px; right:8px; }
+    body.landscape .tbtn.brake { right:82px; width:48px; height:48px; }
+  }
+
+  /* ---- divider & center bits ---- */
+  #divider { position:fixed; z-index:5; display:none; pointer-events:none;
+     background:linear-gradient(90deg,#ff6b6b,#ffd43b,#69db7c,#4dabf7,#f06595,#ff6b6b); background-size:300% 300%; animation:glow 4s linear infinite;
+     box-shadow:0 0 12px 3px rgba(255,255,255,.9), 0 0 22px 6px rgba(255,212,59,.7); }
+  @keyframes glow { from { background-position:0% 50%; } to { background-position:300% 50%; } }
+  body.racing #divider, body.splitscreen #divider { display:block; }
+  body.portrait #divider { left:0; right:0; top:calc(50% - 3px); height:6px; }
+  body.landscape #divider { top:0; bottom:0; left:calc(50% - 3px); width:6px; background:linear-gradient(180deg,#ff6b6b,#ffd43b,#69db7c,#4dabf7,#f06595); }
+  #flipBtn, #pauseBtn { position:fixed; z-index:6; display:none; border:3px solid #fff; border-radius:18px; height:34px; padding:0 10px; font-weight:900; font-size:13px;
+     font-family:inherit; box-shadow:0 3px 0 rgba(0,0,0,0.25); touch-action:none; background:rgba(255,255,255,.95); color:#1e3a8a; }
+  body.racing #flipBtn, body.racing #pauseBtn { display:block; }
+  body.portrait #flipBtn { left:50%; top:50%; transform:translate(-50%,-50%); }
+  body.landscape #flipBtn { left:50%; top:8px; transform:translateX(-50%); }
+  #flipBtn.on { background:#ffe066; }
+  body.portrait #pauseBtn { right:6px; top:calc(50% + 8px); }
+  body.landscape #pauseBtn { left:50%; bottom:8px; transform:translateX(-50%); }
+  #count { position:fixed; z-index:6; left:50%; top:50%; transform:translate(-50%,-50%); pointer-events:none; text-align:center; display:none;
+     font-size:100px; font-weight:900; color:#fff; -webkit-text-stroke:5px #e8590c; text-shadow:0 6px 0 rgba(0,0,0,.25); line-height:1; }
+  #count.pop { animation:pop .5s; }
+  @keyframes pop { 0%{transform:translate(-50%,-50%) scale(1.8)} 100%{transform:translate(-50%,-50%) scale(1)} }
+  #flash { position:fixed; inset:0; z-index:8; background:#fff; opacity:0; pointer-events:none; transition:opacity .08s; }
+  #flash.on { opacity:.6; }
+  #soundBtn { position:fixed; z-index:12; top:max(8px, env(safe-area-inset-top)); left:max(6px, env(safe-area-inset-left)); width:40px; height:40px; border-radius:50%;
+           border:3px solid #fff; background:rgba(255,255,255,0.9); font-size:18px; box-shadow:0 3px 0 rgba(0,0,0,0.18); touch-action:none; padding:0; }
+  body.racing #soundBtn { display:none; }
+  #confetti { position:fixed; inset:0; z-index:9; pointer-events:none; }
+
+  /* ---- overlays ---- */
+  .overlay { position:fixed; inset:0; z-index:10; display:none; align-items:center; justify-content:center; background:rgba(20,60,120,.35); padding:8px; box-sizing:border-box; }
+  .overlay.show { display:flex; }
+  .panel { background:linear-gradient(180deg,#ffffff,#e7f5ff); border:5px solid #fff; border-radius:24px; padding:8px 12px; box-shadow:0 8px 0 rgba(0,0,0,.2);
+           max-width:97vw; max-height:97vh; overflow:auto; text-align:center; box-sizing:border-box; width:min(760px,97vw); }
+  h1 { margin:2px 0 0; font-size:28px; color:#e8590c; text-shadow:0 3px 0 #ffe066, 0 4px 0 rgba(0,0,0,.1); line-height:1.1; }
+  h1 small { display:block; font-size:15px; color:#1c7ed6; }
+  .sec { font-weight:900; color:#1e3a8a; font-size:13px; margin:4px 0 2px; }
+  .players { display:grid; grid-template-columns:1fr 1fr; gap:8px; }
+  .pcard { border-radius:18px; padding:4px 6px 6px; border:4px solid #fff; }
+  .pcard.p1 { background:linear-gradient(180deg,#ffe3e3,#d0ebff); border-color:#ff8787; }
+  .pcard.p2 { background:linear-gradient(180deg,#fff3bf,#d3f9d8); border-color:#ffd43b; }
+  .ptitle { font-weight:900; font-size:17px; }
+  .pcard.p1 .ptitle { color:#c92a2a; } .pcard.p2 .ptitle { color:#b45309; }
+  .picks { display:grid; grid-template-columns:repeat(4,1fr); gap:4px; }
+  .pick { border:3px solid #dee2e6; border-radius:13px; background:#fff; padding:3px 2px; font-weight:900; color:#343a40; cursor:pointer;
+          touch-action:manipulation; font-family:inherit; font-size:11px; line-height:1.1; box-shadow:0 2px 0 rgba(0,0,0,.12); min-width:0; }
+  .pick .ico { font-size:20px; display:block; }
+  .pick small { font-size:9px; }
+  .pick.sel { border-color:#ff922b; background:#fff9db; box-shadow:0 0 0 3px #ffd43b, 0 2px 0 rgba(0,0,0,.12); }
+  .pcard.p1 .pick.sel { border-color:#e03131; box-shadow:0 0 0 3px #ffa8a8, 0 2px 0 rgba(0,0,0,.12); }
+  .pcard.p2 .pick.sel { border-color:#2f9e44; box-shadow:0 0 0 3px #8ce99a, 0 2px 0 rgba(0,0,0,.12); }
+  .modes { display:grid; grid-template-columns:repeat(3,1fr); gap:6px; }
+  .modes .pick { font-size:12px; padding:5px 3px; }
+  .modes .pick .ico { font-size:24px; }
+  .opts { display:flex; gap:8px; justify-content:center; flex-wrap:wrap; margin-top:4px; }
+  .opt { border:3px solid #fff; border-radius:16px; padding:4px 12px; font-weight:900; font-size:13px; font-family:inherit; cursor:pointer; background:#e7f5ff; color:#1e3a8a; box-shadow:0 2px 0 rgba(0,0,0,.15); touch-action:manipulation; }
+  .opt.on { background:#d3f9d8; color:#2b8a3e; border-color:#8ce99a; }
+  .bigbtn { border:4px solid #fff; border-radius:20px; padding:8px 24px; font-size:22px; font-weight:900; color:#fff; cursor:pointer; font-family:inherit;
+            background:linear-gradient(#69db7c,#2f9e44); box-shadow:0 5px 0 #1b6b2f, 0 8px 14px rgba(0,0,0,.2); touch-action:manipulation; margin:6px 4px 2px; line-height:1.1; }
+  .bigbtn small { display:block; font-size:12px; opacity:.9; }
+  .bigbtn.blue { background:linear-gradient(#4dabf7,#1c7ed6); box-shadow:0 5px 0 #155a9c, 0 8px 14px rgba(0,0,0,.2); }
+  .bigbtn.orange { background:linear-gradient(#ffa94d,#f76707); box-shadow:0 5px 0 #b34700, 0 8px 14px rgba(0,0,0,.2); }
+  .bigbtn:active { transform:translateY(3px); }
+  .hint { font-size:11px; color:#495057; font-weight:700; margin-top:3px; }
+  #podium { display:flex; align-items:flex-end; justify-content:center; gap:6px; margin:6px 0; }
+  .pod { width:22%; max-width:110px; display:flex; flex-direction:column; justify-content:flex-start; border-radius:12px 12px 4px 4px; background:#ffe066; border:3px solid #fff; font-weight:900; color:#5c3d00; padding:4px 2px; box-sizing:border-box; font-size:13px; }
+  .pod .e { font-size:26px; } .pod .nm { font-size:12px; line-height:1.1; overflow-wrap:anywhere; }
+  .pod.p1 { height:104px; background:#ffd43b; } .pod.p2 { height:82px; background:#e9ecef; } .pod.p3 { height:66px; background:#ffc078; }
+  #standings { font-weight:800; color:#1e3a8a; font-size:14px; line-height:1.4; }
+  .stHead { font-size: 14px; margin-bottom: 3px; color: #b45309; text-align: center; }
+  .stRow { display: flex; justify-content: space-between; gap: 8px; padding: 2px 8px; border-radius: 10px; text-align: left; font-size: 14px; }
+  .stRow:nth-child(odd) { background: rgba(255, 243, 191, .6); }
+  .stRow.me1 { background: #ffc9c9 !important; } .stRow.me2 { background: #ffec99 !important; }
+  #scoreBoard { display:inline-block; margin:4px auto; padding:3px 16px; border-radius:14px; background:#1e3a8a; color:#fff; font-weight:900; font-size:20px; }
+  #scoreBoard .s1 { color:#ffa8a8; } #scoreBoard .s2 { color:#ffe066; }
+  #cupTable { font-weight:800; color:#b45309; font-size:14px; margin-top:4px; }
+  @media (max-width: 520px) {
+    .players { gap:5px; } .pick .ico { font-size:18px; } .pick { font-size:10px; } .pick small { display:none; }
+    .ptitle { font-size:15px; } h1 { font-size:24px; }
+    .modes .pick { font-size:11px; }
+  }
+  @media (max-height: 460px) {
+    h1 { font-size:21px; } h1 small { font-size:12px; }
+    .panel { padding:4px 10px; }
+    .pick .ico { font-size:16px; } .modes .pick .ico { font-size:18px; }
+    .sec { margin:2px 0 1px; font-size:12px; }
+    .bigbtn { font-size:18px; padding:4px 18px; margin-top:3px; }
+    .players { grid-template-columns:1fr 1fr; }
+    .hint { display:none; }
+    #count { font-size:76px; }
+  }
+
+  /* ---- online ---- */
+  .tabs { display:grid; grid-template-columns:1fr 1fr; gap:6px; margin:4px 0; }
+  .tab { border:3px solid #dee2e6; border-radius:16px; background:#fff; padding:5px 4px; font-weight:900; font-size:14px; color:#343a40; cursor:pointer; font-family:inherit; touch-action:manipulation; line-height:1.1; }
+  .tab small { display:block; font-size:10px; opacity:.75; }
+  .tab.sel { border-color:#1c7ed6; background:#d0ebff; box-shadow:0 0 0 3px #74c0fc; }
+  #onlineBox { display:none; background:rgba(231,245,255,.7); border-radius:16px; padding:4px 6px; margin:3px 0; }
+  #onlineBox.show { display:block; }
+  .codeBig { font-size:46px; font-weight:900; letter-spacing:10px; color:#1e3a8a; background:#fff; border:4px dashed #ffd43b; border-radius:16px; display:inline-block; padding:2px 10px 2px 20px; margin:4px; }
+  #codeInput { font-size:34px; font-weight:900; letter-spacing:8px; text-align:center; width:200px; text-transform:uppercase; border:4px solid #74c0fc; border-radius:14px; padding:2px 4px; font-family:inherit; color:#1e3a8a; }
+  .roster { display:grid; grid-template-columns:repeat(3,1fr); gap:4px; margin:4px 0; }
+  .rslot { border-radius:12px; background:#fff; border:3px solid #dee2e6; padding:3px; font-weight:900; font-size:12px; color:#1e3a8a; line-height:1.15; }
+  .rslot.empty { opacity:.45; border-style:dashed; }
+  .rslot.mine { border-color:#ff922b; background:#fff9db; }
+  .netDot { display:inline-block; width:10px; height:10px; border-radius:50%; background:#adb5bd; margin-right:4px; }
+  .netDot.ok { background:#2f9e44; } .netDot.bad { background:#e03131; }
+  #netMsg { font-weight:800; color:#c92a2a; font-size:13px; min-height:16px; }
+  @media (max-height: 460px) { .codeBig { font-size:32px; } #codeInput { font-size:24px; } .tab { font-size:12px; padding:3px; } }
+
+  body.single .half2 { display:none !important; }
+  body.single .half1 { left:0 !important; right:0 !important; top:0 !important; bottom:0 !important; width:auto !important; }
+  body.single #divider, body.single #flipBtn { display:none !important; }
+  body.single.portrait #pauseBtn { right:6px; top:auto; bottom:calc(50% - 80px); }
+  .half1 .tag { position:absolute; left:8px; bottom:100px; font-weight:900; color:#fff; background:rgba(224,49,49,.8); border-radius:10px; padding:1px 8px; font-size:12px; display:none; }
+  .half2 .tag { position:absolute; left:8px; bottom:100px; font-weight:900; color:#5c3d00; background:rgba(255,212,59,.9); border-radius:10px; padding:1px 8px; font-size:12px; display:none; }
+  body.racing .tag { display:block; }
+  body.single .half1 .tag { display:none; }
+  .phud .chip { font-size:11px; padding:0 4px; border-width:2px; border-radius:9px; }
+  .phud .badge { font-size:15px; min-width:30px; }
+  .phud .lim { width:34px; height:34px; font-size:13px; border-width:2px; }
+  .phud .bar { width:40px; height:6px; }
+  .phud { gap:2px; }
+  .ptoast { font-size:14px; top:34%; }
+  body.portrait .half1 .phud { top: 42px; }
+  body.portrait #pauseBtn { left: 6px; right: auto; top: calc(50% + 6px); }
+  body.landscape #flipBtn { top: auto; bottom: 8px; left: calc(50% - 112px); transform: translateX(-50%); }
+  body.landscape #pauseBtn { bottom: 8px; left: calc(50% + 52px); }
+  @media (orientation: landscape) {
+    #menu .panel { max-height: 98vh; }
+    #menu .ptitle { font-size: 14px; }
+    #menu .pick .ico { font-size: 15px; }
+    #menu .sec { font-size: 11px; }
+    #menu h1 { font-size: 18px; } #menu h1 small { font-size: 11px; }
+    #menu .tab { padding: 2px; font-size: 12px; }
+    #menu .opt { padding: 2px 8px; font-size: 11px; }
+    #menu .bigbtn { font-size: 16px; padding: 3px 18px; }
+    #menu .pcard { padding: 2px 4px 3px; }
+  }
+  @media (orientation: landscape) {
+    #menu .picks .pick { display: flex; align-items: center; justify-content: center; gap: 3px; }
+    #menu .picks .pick .ico { font-size: 16px; display: inline; }
+    #menu .picks .pick br, #menu .picks .pick small { display: none; }
+    #menu .pcard .sec { display: inline-block; }
+    #menu .modes .pick { padding: 2px; }
+    #menu .modes .pick .ico { font-size: 15px; }
+  }
+  body.landscape #flipBtn { top: 50%; bottom: auto; left: 50%; transform: translate(-50%,-50%) rotate(-90deg); font-size: 11px; height: 28px; padding: 0 8px; }
+  body.landscape #pauseBtn { bottom: auto; top: calc(50% + 80px); left: 50%; transform: translateX(-50%); height: 28px; font-size: 11px; }
+  @media (orientation: landscape) {
+    #menu .opts, #menu .bigbtn, #lobby .bigbtn { position: sticky; bottom: 0; z-index: 2; }
+    #menu > .panel > div:has(> #btnStart) { position: sticky; bottom: 0; background: rgba(240,249,255,.96); border-radius: 14px; z-index: 3; }
+  }
+</style>
+</head>
+<body class="autogas portrait">
+<canvas id="c"></canvas>
+<div id="fallback">😢 อุปกรณ์นี้เปิดภาพ 3D ไม่ได้<br>WebGL not available</div>
+
+<div class="half half1" id="half1"><div class="inner" id="inner1">
+  <div class="phud">
+    <div class="chip badge">P1</div>
+    <div class="chip pos"><span id="p1pos">อันดับ 1/6</span><span class="en">POSITION</span></div>
+    <div class="chip"><span id="p1lap">รอบ 1/3</span><span class="en">LAP</span></div>
+    <div class="chip"><span id="p1spd">0 km/h</span><span class="en">SPEED</span></div>
+    <div class="chip lim" id="p1limB"><span id="p1lim">80</span><span class="en" id="p1limEn">จำกัด</span></div>
+    <div class="chip fuelChip" id="p1fuelC"><span>⛽ <span id="p1fuel">100%</span></span><div class="bar"><div class="fuelFill" id="p1fuelF"></div></div></div>
+    <div class="chip nitroChip" id="p1nitroC"><span>🔥 <span id="p1nitro">30%</span></span><div class="bar"><div class="nitroFill" id="p1nitroF"></div></div></div>
+  </div>
+  <div class="ptoast" id="p1toast"></div>
+  <div class="pfin" id="p1fin"></div>
+  <div class="tag">P1 🔴</div>
+  <button class="tbtn left" data-p="1" data-k="left"><span class="big">⬅️</span><span class="lbl">ซ้าย LEFT</span></button>
+  <button class="tbtn right" data-p="1" data-k="right"><span class="big">➡️</span><span class="lbl">ขวา RIGHT</span></button>
+  <button class="tbtn brake" data-p="1" data-k="brake"><span class="big">🔴</span><span class="lbl">เบรก BRAKE</span></button>
+  <button class="tbtn nitro" data-p="1" data-k="nitro"><span class="big">🔥</span><span class="lbl">ไนโตร NITRO</span></button>
+  <button class="tbtn gas" data-p="1" data-k="gas"><span class="big">🟢</span><span class="lbl">เร่ง GAS</span></button>
+</div></div>
+
+<div class="half half2" id="half2"><div class="inner" id="inner2">
+  <div class="phud">
+    <div class="chip badge">P2</div>
+    <div class="chip pos"><span id="p2pos">อันดับ 2/6</span><span class="en">POSITION</span></div>
+    <div class="chip"><span id="p2lap">รอบ 1/3</span><span class="en">LAP</span></div>
+    <div class="chip"><span id="p2spd">0 km/h</span><span class="en">SPEED</span></div>
+    <div class="chip lim" id="p2limB"><span id="p2lim">80</span><span class="en" id="p2limEn">จำกัด</span></div>
+    <div class="chip fuelChip" id="p2fuelC"><span>⛽ <span id="p2fuel">100%</span></span><div class="bar"><div class="fuelFill" id="p2fuelF"></div></div></div>
+    <div class="chip nitroChip" id="p2nitroC"><span>🔥 <span id="p2nitro">30%</span></span><div class="bar"><div class="nitroFill" id="p2nitroF"></div></div></div>
+  </div>
+  <div class="ptoast" id="p2toast"></div>
+  <div class="pfin" id="p2fin"></div>
+  <div class="tag">P2 🟡</div>
+  <button class="tbtn left" data-p="2" data-k="left"><span class="big">⬅️</span><span class="lbl">ซ้าย LEFT</span></button>
+  <button class="tbtn right" data-p="2" data-k="right"><span class="big">➡️</span><span class="lbl">ขวา RIGHT</span></button>
+  <button class="tbtn brake" data-p="2" data-k="brake"><span class="big">🔴</span><span class="lbl">เบรก BRAKE</span></button>
+  <button class="tbtn nitro" data-p="2" data-k="nitro"><span class="big">🔥</span><span class="lbl">ไนโตร NITRO</span></button>
+  <button class="tbtn gas" data-p="2" data-k="gas"><span class="big">🟢</span><span class="lbl">เร่ง GAS</span></button>
+</div></div>
+
+<div id="divider"></div>
+<button id="flipBtn">🔄 หมุนจอ P2</button>
+<button id="pauseBtn">⏸️ พัก</button>
+<div id="trackName" style="display:none"></div>
+<div id="count"></div>
+<div id="flash"></div>
+<button id="soundBtn" aria-label="sound">🔊</button>
+<canvas id="confetti"></canvas>
+
+<div class="overlay show" id="menu">
+  <div class="panel">
+    <h1>🏎️ Turbo Racing 2P<small>เกมรถแข่ง 2 คน · จอแยก Split-Screen</small></h1>
+    <div class="tabs" id="playTabs">
+      <button class="tab sel" data-play="local">📱 เล่น 2 คนจอเดียว<small>2P SPLIT-SCREEN · ออฟไลน์</small></button>
+      <button class="tab" data-play="online">🌐 ห้องออนไลน์<small>ONLINE ROOM · 2–6 คน</small></button>
+    </div>
+    <div id="onlineBox">
+      <div class="sec">📱 เครื่องนี้เล่นกี่คน? / Players on this device</div>
+      <div class="opts" style="margin-top:0">
+        <button class="opt" id="dev1">🙋 1 คน (1P) เต็มจอ</button>
+        <button class="opt on" id="dev2">👫 2 คนแบ่งจอ (2P Split-Screen)</button>
+      </div>
+      <div class="opts">
+        <button class="bigbtn orange" id="btnCreate">🏠 สร้างห้อง<small>CREATE ROOM</small></button>
+        <button class="bigbtn blue" id="btnJoinOpen">🔑 เข้าร่วมห้อง<small>JOIN ROOM</small></button>
+      </div>
+      <div id="netMsg"></div>
+    </div>
+    <div class="players">
+      <div class="pcard p1">
+        <div class="ptitle">🔴🔵 ผู้เล่น 1 · P1</div>
+        <div class="sec">🚗 เลือกรถ P1</div>
+        <div class="picks" id="p1Cars"></div>
+        <div class="sec">🧑‍🚀 คนขับ P1</div>
+        <div class="picks" id="p1Drivers"></div>
+      </div>
+      <div class="pcard p2">
+        <div class="ptitle">🟡🟢 ผู้เล่น 2 · P2</div>
+        <div class="sec">🚗 เลือกรถ P2</div>
+        <div class="picks" id="p2Cars"></div>
+        <div class="sec">🧑‍🚀 คนขับ P2</div>
+        <div class="picks" id="p2Drivers"></div>
+      </div>
+    </div>
+    <div class="sec">🎮 เลือกโหมด / Game mode</div>
+    <div class="modes" id="modePicks"></div>
+    <div class="sec">🗺️ เลือกสนาม / Track</div>
+    <div class="modes" id="trackPicks"></div>
+    <div class="opts">
+      <button class="opt on" id="optAuto">⚡ เร่งอัตโนมัติ: เปิด<small> AUTO-GAS ON</small></button>
+      <button class="opt" id="optFlip">🔄 หมุนจอ P2: ปิด</button>
+    </div>
+    <div><button class="bigbtn" id="btnStart">🏁 เริ่มแข่ง!<small>START RACE</small></button></div>
+    <div class="hint">P1: ⬅️➡️ ซ้าย/ขวา · 🔥 ไนโตร · 🔴 เบรก (A/D, W/S, Shift/Space) &nbsp;|&nbsp; P2: ปุ่มฝั่ง P2 (ลูกศร ←→ ↑↓, Enter หรือ /) · ⛽ เข้าปั๊มเพื่อเติมน้ำมัน</div>
+  </div>
+</div>
+
+<div class="overlay" id="pause">
+  <div class="panel" style="width:min(460px,94vw)">
+    <h1>⏸️ พักเกม<small>PAUSED</small></h1>
+    <div class="opts">
+      <button class="opt on" id="optAuto2">⚡ เร่งอัตโนมัติ: เปิด</button>
+      <button class="opt" id="optFlip2">🔄 หมุนจอ P2: ปิด</button>
+      <button class="opt" id="optSound2">🔊 เสียง</button>
+    </div>
+    <div>
+      <button class="bigbtn" id="btnResume">▶️ เล่นต่อ<small>RESUME</small></button>
+      <button class="bigbtn blue" id="btnPauseRestart">🔄 แข่งใหม่<small>RESTART</small></button>
+      <button class="bigbtn" id="btnPauseMenu" style="background:linear-gradient(#da77f2,#9c36b5);box-shadow:0 5px 0 #6a1b86">🏠 เมนู<small>MENU</small></button>
+    </div>
+  </div>
+</div>
+
+<div class="overlay" id="finish">
+  <div class="panel">
+    <h1 id="finTitle">🏆 เข้าเส้นชัย!</h1>
+    <div id="scoreBoard"></div>
+    <div id="podium"></div>
+    <div id="standings"></div>
+    <div id="cupTable"></div>
+    <div>
+      <button class="bigbtn orange" id="btnNext">🏁 สนามถัดไป<small>NEXT TRACK</small></button>
+      <button class="bigbtn blue" id="btnAgain">🔄 แข่งใหม่<small>REMATCH</small></button>
+      <button class="bigbtn" id="btnMenu" style="background:linear-gradient(#da77f2,#9c36b5);box-shadow:0 5px 0 #6a1b86">🏠 เมนู<small>MENU</small></button>
+    </div>
+  </div>
+</div>
+
+<div class="overlay" id="lobby">
+  <div class="panel" style="width:min(620px,96vw)">
+    <h1>🌐 ห้องออนไลน์<small>ONLINE ROOM</small></h1>
+    <div id="lobbyCodeWrap">
+      <div class="sec">รหัสห้อง / ROOM CODE</div>
+      <div class="codeBig" id="lobbyCode">----</div>
+      <div><button class="opt" id="btnCopy">📋 คัดลอกรหัส / Copy Code</button></div>
+    </div>
+    <div id="joinWrap" style="display:none">
+      <div class="sec">ใส่รหัสห้อง 4 ตัว / Enter 4-character code</div>
+      <div><input id="codeInput" maxlength="4" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="A7K9"></div>
+      <div><button class="bigbtn blue" id="btnJoinGo">🚪 เข้าห้อง<small>JOIN</small></button></div>
+    </div>
+    <div class="sec"><span class="netDot" id="netDot"></span><span id="lobbyCount">0/6 คน</span> · <span id="lobbyRole"></span></div>
+    <div class="roster" id="roster"></div>
+    <div class="sec" id="lobbyTrack"></div>
+    <div id="lobbyMsg" class="hint"></div>
+    <div>
+      <button class="bigbtn" id="btnLobbyStart">🏁 เริ่มแข่ง!<small>START</small></button>
+      <button class="bigbtn" id="btnLobbyLeave" style="background:linear-gradient(#da77f2,#9c36b5);box-shadow:0 5px 0 #6a1b86">↩️ ออกจากห้อง<small>LEAVE</small></button>
+    </div>
+  </div>
+</div>
